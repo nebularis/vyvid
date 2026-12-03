@@ -247,6 +247,59 @@ def test_a_commit_the_source_does_not_hold_is_noted_and_the_read_left_out(tmp_pa
     assert any("is not in" in n and "b" * 12 in n for n in project.read_notes)
 
 
+def clone_of(tmp_path, origin: Path, *flags: str) -> Path:
+    """A clone of ``origin`` at ``tmp_path/clone``, as a cloud environment keeps from its setup. ``file://`` so --depth is honoured."""
+    target = tmp_path / "clone"
+    subprocess.run(["git", "clone", "-q", *flags, f"file://{origin.as_posix()}", str(target)], check=True, capture_output=True)
+    return target
+
+
+@pytest.mark.parametrize("flags", [(), ("--depth=1",)], ids=["full clone", "shallow clone"])
+def test_a_pin_the_clone_is_behind_is_fetched_from_origin_and_the_read_is_made(tmp_path, monkeypatch, flags):
+    origin, first = upstream(tmp_path / "origin")
+    clone = clone_of(tmp_path, origin, *flags)
+    put(origin, "docs/standards.md", STANDARDS + "| STD-2 | Added after the clone. | docs/standards.md |\n")
+    commit(origin, "moves the pin")
+    put(origin, "docs/standards.md", STANDARDS)
+    commit(origin, "and on again")
+    wanted = subprocess.run(["git", "-C", str(origin), "rev-parse", "HEAD~1"], capture_output=True, text=True, check=True).stdout.strip()
+    assert subprocess.run(["git", "-C", str(clone), "cat-file", "-e", wanted]).returncode != 0, "the clone does not hold the pin yet"
+    _, config, project = read_of(tmp_path, monkeypatch, clone, wanted)
+    scope = config.projects["up"]
+    assert scope.read_of == "down" and scope.read_commit == wanted
+    assert "STD-2" in (scope.code / "docs" / "standards.md").read_text(), "the snapshot is the pinned commit, fetched"
+    assert any("was not in" in n and "fetched from origin" in n for n in project.read_notes)
+    assert bind_in(load(), tmp_path / "down")[1].read_notes == [], "a second use finds the snapshot and says nothing"
+    assert (clone / "docs" / "standards.md").read_text().count("STD-") == 1, "no branch or file of the clone moved"
+
+
+def test_a_pin_origin_cannot_give_is_said_with_why_and_the_read_left_out(tmp_path, monkeypatch):
+    origin, _ = upstream(tmp_path / "origin")
+    clone = clone_of(tmp_path, origin)
+    _, config, project = read_of(tmp_path, monkeypatch, clone, "d" * 40)
+    assert project.reads == {} and config.projects["up"].read_of is None
+    (note,) = [n for n in project.read_notes if "is not in" in n]
+    assert "d" * 12 in note and "and fetching it from origin failed:" in note and note.endswith("Fetch it there, or run vyd reads pin")
+
+
+def test_a_pin_in_a_clone_with_no_origin_says_there_is_nothing_to_fetch_from(tmp_path, monkeypatch):
+    up, _ = upstream(tmp_path)
+    _, _, project = read_of(tmp_path, monkeypatch, up, "e" * 40)
+    assert any("and it has no origin to fetch from" in n for n in project.read_notes)
+
+
+def test_a_fetch_that_fails_is_tried_once_in_a_process(tmp_path, monkeypatch):
+    from vyvid import reads
+
+    origin, _ = upstream(tmp_path / "origin")
+    clone = clone_of(tmp_path, origin)
+    calls = []
+    real = subprocess.run
+    monkeypatch.setattr(reads.subprocess, "run", lambda cmd, *a, **k: (calls.append(cmd), real(cmd, *a, **k))[1])
+    assert reads.fetch_missing(clone, "f" * 40) is not None and reads.fetch_missing(clone, "f" * 40) is not None
+    assert sum(1 for c in calls if "fetch" in c) == 1
+
+
 def test_the_read_scope_is_cut_to_knowledge(tmp_path, monkeypatch):
     up, head = upstream(tmp_path)
     _, config, _ = read_of(tmp_path, monkeypatch, up, head)

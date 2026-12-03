@@ -4,7 +4,8 @@
 The snapshot is ``git archive`` of the pinned commit from the clone the user configured for the read project, extracted
 into the base store under the project's name and the commit, with a record of its tree. It is never a checkout, so the index
 is reproducible, and a different pin is a different folder and so a rebuild. A snapshot whose files no longer match its record
-is extracted again.
+is extracted again. A pinned commit the clone does not hold is fetched from the clone's ``origin`` by name, once, since a pin moves
+in the reader's repository and the clone may be older than the pin, as it is in a cloud environment that kept its setup.
 
 The read scope is built from the snapshot's own ``vyvid.toml`` cut down to knowledge: its families, vocabulary, facets,
 register types and built-in extractors, and the extractors of the reader's domains it names. Its rules, contract, domains, delegates, moves, hooks and command extractors are
@@ -50,6 +51,33 @@ def _git(source: Path, *args: str, binary: bool = False):
     return subprocess.run(["git", "-C", str(source), *args], capture_output=True, text=not binary, **({} if binary else {"encoding": "utf-8", "errors": "replace"}))
 
 
+FETCH_SECONDS = 60
+_failed: dict[tuple[str, str], str] = {}  # a fetch that failed in this process, so one command does not try again for each question
+
+
+def fetch_missing(source: Path, commit: str) -> str | None:
+    """Fetch ``commit`` from the clone's ``origin`` into the clone, adding objects and moving no branch. Returns None when it
+    worked, else why it did not. Nothing is asked of a person: a prompt for credentials fails the fetch."""
+    key = (str(source), commit)
+    if key in _failed:
+        return _failed[key]
+    if _git(source, "remote", "get-url", "origin").returncode != 0:
+        return "it has no origin to fetch from"
+    shallow = _git(source, "rev-parse", "--is-shallow-repository").stdout.strip() == "true"
+    env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
+    try:
+        done = subprocess.run(["git", "-C", str(source), "fetch", "--no-tags", "--quiet", *(["--depth=1"] if shallow else []), "origin", commit],
+                              capture_output=True, text=True, encoding="utf-8", errors="replace", env=env, timeout=FETCH_SECONDS)
+    except (subprocess.TimeoutExpired, OSError) as error:
+        _failed[key] = f"the fetch from origin did not finish ({type(error).__name__})"
+        return _failed[key]
+    if done.returncode != 0:
+        last = next((line.strip() for line in reversed(done.stderr.splitlines()) if line.strip()), "git gave no reason")
+        _failed[key] = f"fetching it from origin failed: {last}"
+        return _failed[key]
+    return None
+
+
 def source_of(config: Config, name: str) -> Path | None:
     """The clone the user configured for the project ``name``."""
     code = config.entries.get(name, {}).get("code")
@@ -63,11 +91,16 @@ def snapshot(config: Config, read: Read) -> tuple[Path | None, list[str]]:
     tree, record = base / "tree", base / RECORD
     if source is None or not source.is_dir():
         return None, [f"reads {read.name}: the project has no configured code folder to take commit {read.commit[:12]} from"]
-    head = _git(source, "rev-parse", "--verify", "--quiet", f"{read.commit}^{{tree}}")
-    wanted = head.stdout.strip()
-    if head.returncode != 0 or not wanted:
-        return None, [f"reads {read.name}: commit {read.commit[:12]} is not in {source}. Fetch it there, or run vyd reads pin"]
     notes: list[str] = []
+    head = _git(source, "rev-parse", "--verify", "--quiet", f"{read.commit}^{{tree}}")
+    if head.returncode != 0 or not head.stdout.strip():
+        why = fetch_missing(source, read.commit)
+        head = _git(source, "rev-parse", "--verify", "--quiet", f"{read.commit}^{{tree}}") if why is None else head
+        if head.returncode != 0 or not head.stdout.strip():
+            return None, [f"reads {read.name}: commit {read.commit[:12]} is not in {source}" + (f", and {why}" if why else "")
+                          + ". Fetch it there, or run vyd reads pin"]
+        notes.append(f"reads {read.name}: commit {read.commit[:12]} was not in {source}, so it was fetched from origin")
+    wanted = head.stdout.strip()
     if tree.is_dir() and record.is_file():
         if record.read_text(encoding="utf-8").split() == [wanted, fingerprint(tree)]:
             return tree, notes

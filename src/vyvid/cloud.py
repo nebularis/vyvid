@@ -17,6 +17,7 @@ import shlex
 import subprocess
 import sys
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from . import __version__
 from . import config as cf
@@ -43,14 +44,19 @@ def _git(folder: Path, *args: str) -> subprocess.CompletedProcess:
     return subprocess.run(["git", "-C", str(folder), *args], capture_output=True)
 
 
+def _place(label: str, given: str) -> str:
+    """A path under the cloud's home folder, as ``~/...``. Raises Refusal naming ``label`` for anything else."""
+    if not given.startswith("~/") or len(given.rstrip("/")) <= 2:
+        raise Refusal(f"{label}: the path '{given}' must start with ~/ and name a folder under it")
+    if ".." in given.split("/"):
+        raise Refusal(f"{label}: the path '{given}' must not hold '..'")
+    return given.rstrip("/")
+
+
 def destination(name: str, scope: cf.Scope, given: str | None) -> str:
     """Where a domain is written in the cloud, as ``~/...``."""
     if given is not None:
-        if not given.startswith("~/") or len(given) <= 2:
-            raise Refusal(f"domain {name}: the path '{given}' must start with ~/ and name a folder under it")
-        if ".." in given.split("/"):
-            raise Refusal(f"domain {name}: the path '{given}' must not hold '..'")
-        return given.rstrip("/")
+        return _place(f"domain {name}", given)
     home = Path.home().resolve()
     folder = scope.path.resolve()
     if folder == home or not folder.is_relative_to(home):
@@ -102,6 +108,43 @@ def _home(path: str) -> str:
     return '"$HOME"/' + shlex.quote(path[2:])
 
 
+def project_spec(item: str, domains: set[str], taken: list[str]) -> tuple[str, str, str]:
+    """A ``--project NAME=REMOTE[=~/PATH]`` as the project's name, the https remote to clone and where, as ``~/...``.
+    Raises Refusal for a name the configuration cannot hold, a remote that is not plain https or carries a credential, and a
+    path outside the home folder or on another project's."""
+    name, _, rest = item.partition("=")
+    remote, path = rest, f"~/vyvid-projects/{name}"
+    if "=~/" in rest:
+        remote, _, given = rest.rpartition("=")
+        path = given
+    label = f"--project {name or item}"
+    if not cf.NAME_RE.match(name) or name == "general":
+        raise Refusal(f"{label}: '{name}' is not a name a project can have, which is lower case letters, digits and '-' starting with a letter")
+    if name in domains:
+        raise Refusal(f"{label}: the script already makes a domain of that name, and a project and a domain cannot share one")
+    if not remote:
+        raise Refusal(f"{label}: give the repository to clone, as --project {name}=https://host/owner/repository")
+    remote = https(remote)
+    parts = urlsplit(remote)
+    if parts.scheme != "https" or not parts.hostname or "@" in parts.netloc or parts.query or parts.fragment \
+            or any(c.isspace() or ord(c) < 32 for c in remote):
+        shown = f"{parts.scheme}://{parts.hostname}{parts.path}" if parts.hostname else "the remote"  # never echo a credential that was typed
+        raise Refusal(f"{label}: '{shown}' must be a public https URL of a repository, with no user, password, query or fragment, since a cloud setup holds no key")
+    place = _place(label, path)
+    for other in taken:
+        if place == other or place.startswith(other + "/") or other.startswith(place + "/"):
+            raise Refusal(f"{label}: {place} overlaps {other}, which another project or domain is written to")
+    return name, remote, place
+
+
+def project_lines(name: str, remote: str, place: str) -> list[str]:
+    """The script's lines that clone a project in full, so the commit a reader pins is in it, or bring an earlier clone up to date."""
+    where = _home(place)
+    return [f"# Project {name}, read as knowledge alone by a project that pins a commit of it.",
+            f'if [ -d {where}/.git ]; then git -C {where} fetch --quiet origin || fail "updating project {name}"',
+            f'else mkdir -p "$(dirname {where})" && GIT_TERMINAL_PROMPT=0 git clone --quiet {shlex.quote(remote)} {where} || fail "cloning project {name} from {shlex.quote(remote)}"; fi']
+
+
 RUNNABLE = re.compile(r"[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*")
 
 
@@ -116,7 +159,8 @@ def run_lines(path: str) -> list[str]:
             "true"]
 
 
-def build(config: cf.Config, named: list[str], grants: list[str], run: str | None = None) -> tuple[str, list[str], str]:
+def build(config: cf.Config, named: list[str], grants: list[str], run: str | None = None,
+          projects: list[str] | None = None) -> tuple[str, list[str], str]:
     """The script's text, the lines that say what went into it, and its fingerprint. Raises Refusal."""
     chosen: dict[str, str | None] = {}
     for item in named:
@@ -150,11 +194,22 @@ def build(config: cf.Config, named: list[str], grants: list[str], run: str | Non
                      "visibility": "public", "git": {"pull": "manual", "commit": "manual", "push": "manual"}}
             public.append(entry)
             notes.append(f"domain {name}: cloned from {https(remote)}")
+    kept: list[tuple[str, str, str]] = []
+    taken = [place for place, _ in embedded.values()]
+    for item in projects or []:
+        spec = project_spec(item, set(embedded) | {e['name'] for e in public}, taken)
+        if any(spec[0] == k[0] for k in kept):
+            raise Refusal(f"--project {spec[0]} is given twice")
+        kept.append(spec)
+        taken.append(spec[2])
+        notes.append(f"project {spec[0]}: cloned in full from {spec[1]} to {spec[2]}, and read as knowledge alone. No trust is granted to it,"
+                     f" so its own vyvid.toml runs nothing. A project that pins a commit of it reads that commit")
     framework = {"kb": "~/vyvid-kb", "glue": "stop", **({"trusted_repositories": grants} if grants else {})}
     blocks = [_block("framework", framework, array=False)]
     blocks += [_block("domains", {"name": n, "path": place, "trust": "own", "visibility": "private",
                                   **({"always_rules": f"self:{ALWAYS}/{n}.md"} if n in always else {})}) for n, (place, _) in embedded.items()]
     blocks += [_block("domains", e) for e in public]
+    blocks += [_block("projects", {"name": n, "code": place}) for n, _, place in kept]
     toml = "\n\n".join("\n".join(b) for b in blocks) + "\n"
     try:
         cf.load(Path("cloud-config.toml"), toml)
@@ -172,6 +227,8 @@ def build(config: cf.Config, named: list[str], grants: list[str], run: str | Non
         for rel, data in files + ([(f"{ALWAYS}/{name}.md", always[name])] if name in always else []):
             body += [f'put {_home(place + "/" + rel)} <<\'VYD_B64\' || fail "writing {shlex.quote(name + "/" + rel)}"',
                      *base64.encodebytes(data).decode().splitlines(), "VYD_B64"]
+    for name, remote, place in kept:
+        body += project_lines(name, remote, place)
     body += ['mkdir -p "$HOME/.config/vyvid" || fail "making the configuration folder"',
              "# The cloud runs Linux, so this is where the configuration is read from.",
              'cat >"$HOME/.config/vyvid/config.toml" <<\'VYD_CONFIG\' || fail "writing the configuration"', toml.rstrip("\n"), "VYD_CONFIG",
@@ -188,9 +245,10 @@ def build(config: cf.Config, named: list[str], grants: list[str], run: str | Non
     return "\n".join(head) + "\n" + text, notes, digest
 
 
-def command(output: str, domains: list[str], grants: list[str], dry_run: bool, run: str | None = None) -> int:
+def command(output: str, domains: list[str], grants: list[str], dry_run: bool, run: str | None = None,
+            projects: list[str] | None = None) -> int:
     try:
-        text, notes, digest = build(cf.load(), domains, grants, run)
+        text, notes, digest = build(cf.load(), domains, grants, run, projects)
         if run is not None:
             notes.append(f"then runs {run} from the session's checkout")
         data = text.encode()

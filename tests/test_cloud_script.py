@@ -313,3 +313,145 @@ def test_without_run_the_script_runs_nothing_of_the_projects(world, capsys):
                                   "tools/$(id).sh", "tools/`id`.sh", "tools/a;b.sh", "tools/*.sh", "tools\\setup.sh", ""])
 def test_run_refuses_anything_but_a_plain_path_in_the_repository(world, capsys, path):
     assert "must be a path inside the repository" in refused(world, capsys, "--domain", "mine", "--run", path)
+
+
+# -- --project: a project another project reads, cloned in full and configured as knowledge alone ---------------------
+
+LIB = "https://github.com/example/lib"
+
+
+def stubbed(world, *tools: str) -> dict[str, str]:
+    """A cloud home and stubs for the named tools that do nothing and succeed, with the real tools after them. Returns its environment."""
+    stubs = world / "stubs"
+    stubs.mkdir(exist_ok=True)
+    (world / "cloud").mkdir(exist_ok=True)
+    for tool in tools:
+        (stubs / tool).write_text("#!/bin/sh\nexit 0\n")
+        (stubs / tool).chmod(0o755)
+    return environment(world / "cloud", PATH=f"{stubs}{os.pathsep}{os.environ['PATH']}", VYD_CLOUD_LOG=str(world / "log"))
+
+
+def test_a_project_is_cloned_at_a_default_place_and_configured_with_a_name_and_a_folder_alone(world, capsys):
+    code, out, err, script = make(world, capsys, "--project", f"lib={LIB}")
+    assert code == 0, err
+    assert f"project lib: cloned in full from {LIB} to ~/vyvid-projects/lib, and read as knowledge alone. No trust is granted to it" in out
+    text = script.read_text(encoding="utf-8")
+    assert f"git clone --quiet {LIB} \"$HOME\"/vyvid-projects/lib" in text
+    assert "--depth" not in text, "a pinned commit can be any, so the clone holds all of the history"
+    assert '[[projects]]\nname = "lib"\ncode = "~/vyvid-projects/lib"\n' in text
+    assert "trust" not in text.split("[[projects]]")[1], "the project's entry grants nothing"
+    assert 'fail "cloning project lib from' in text
+
+
+def test_a_project_can_be_written_where_asked_and_several_are_kept_in_order(world, capsys):
+    code, out, err, script = make(world, capsys, "--project", f"lib={LIB}=~/ref/lib", "--project", "other=git@github.com:Owner/Other.git")
+    assert code == 0, err
+    text = script.read_text(encoding="utf-8")
+    assert 'code = "~/ref/lib"' in text and 'code = "~/vyvid-projects/other"' in text
+    assert "https://github.com/Owner/Other.git" in text, "an ssh remote is cloned over https, since a cloud setup has no key"
+    assert text.index("name = \"lib\"") < text.index("name = \"other\"")
+
+
+@pytest.mark.parametrize("spec, why", [
+    ("lib", "give the repository to clone"),
+    ("lib=", "give the repository to clone"),
+    ("=https://github.com/example/lib", "is not a name a project can have"),
+    ("Lib=https://github.com/example/lib", "is not a name a project can have"),
+    ("general=https://github.com/example/lib", "is not a name a project can have"),
+    ("pub-key=https://github.com/example/lib", "cannot share one"),
+    ("lib=http://github.com/example/lib", "must be a public https URL"),
+    ("lib=file:///srv/lib", "must be a public https URL"),
+    ("lib=/srv/lib", "must be a public https URL"),
+    ("lib=https://user:secret@github.com/example/lib", "must be a public https URL"),
+    ("lib=https://token@github.com/example/lib", "must be a public https URL"),
+    ("lib=https://github.com/example/lib?x=1", "must be a public https URL"),
+    ("lib=https://github.com/example/lib x", "must be a public https URL"),
+    ("lib=https://github.com/example/lib=~/../x", "must not hold '..'"),
+    ("lib=https://github.com/example/lib=~/", "must start with ~/"),
+])
+def test_a_project_that_could_not_be_cloned_safely_or_named_is_refused(world, capsys, spec, why):
+    assert why in refused(world, capsys, "--project", spec)
+
+
+def test_a_project_given_twice_or_at_a_place_that_is_anothers_is_refused(world, capsys):
+    assert "given twice" in refused(world, capsys, "--project", f"lib={LIB}", "--project", f"lib={LIB}=~/x")
+    assert "overlaps" in refused(world, capsys, "--project", f"a={LIB}=~/p", "--project", f"b={LIB}=~/p/q")
+    assert "overlaps" in refused(world, capsys, "--domain", "mine=~/p", "--project", f"b={LIB}=~/p")
+
+
+def test_a_credential_in_a_remote_is_never_written_or_echoed(world, capsys):
+    shown = refused(world, capsys, "--project", "lib=https://user:hunter2@github.com/example/lib")
+    assert "hunter2" not in shown
+    assert not (world / "out").exists()
+
+
+@pytest.mark.skipif(not POSIX, reason="runs the script with sh")
+def test_the_script_clones_the_project_in_full_and_a_second_run_brings_it_up_to_date(world, capsys):
+    upstream = repo(world / "upstream", {"vyvid.toml": b"x"})
+    git(upstream, "commit", "-q", "--allow-empty", "-m", "second")
+    _, _, _, script = make(world, capsys, "--project", f"lib={LIB}")
+    env = stubbed(world, "uv", "vyd")
+    env.update(GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0=f"url.{upstream.as_posix()}.insteadOf", GIT_CONFIG_VALUE_0=LIB)
+    done = subprocess.run(["sh", str(script)], env=env, capture_output=True, text=True)
+    assert done.returncode == 0, done.stderr
+    clone = world / "cloud" / "vyvid-projects" / "lib"
+    counted = subprocess.run(["git", "-C", str(clone), "rev-list", "--count", "HEAD"], env=env, capture_output=True, text=True)
+    assert counted.stdout.strip() == "2" and (clone / "vyvid.toml").read_bytes() == b"x"
+    assert not (clone / ".git" / "shallow").exists()
+    assert "FAILED" not in (world / "log").read_text()
+
+    git(upstream, "commit", "-q", "--allow-empty", "-m", "third")
+    again = subprocess.run(["sh", str(script)], env=env, capture_output=True, text=True)
+    assert again.returncode == 0
+    assert "FAILED" not in (world / "log").read_text(), "a second run finds the clone and fetches, so it reports no failure"
+    new = subprocess.run(["git", "-C", str(clone), "rev-parse", "origin/HEAD"], env=env, capture_output=True, text=True).stdout.strip()
+    assert new == subprocess.run(["git", "-C", str(upstream), "rev-parse", "HEAD"], env=env, capture_output=True, text=True).stdout.strip()
+
+
+@pytest.mark.skipif(not POSIX, reason="runs the script with sh")
+def test_a_clone_that_fails_is_said_in_the_log_and_the_script_carries_on(world, capsys):
+    _, _, _, script = make(world, capsys, "--project", f"lib={LIB}", "--project", f"two=https://github.com/example/two=~/two")
+    env = stubbed(world, "uv", "vyd")
+    env["GIT_CONFIG_COUNT"], env["GIT_CONFIG_KEY_0"], env["GIT_CONFIG_VALUE_0"] = "1", "url.https://127.0.0.1:9/.insteadOf", "https://github.com/"
+    done = subprocess.run(["sh", str(script)], env=env, capture_output=True, text=True)
+    assert done.returncode == 0 and done.stdout == ""
+    log = (world / "log").read_text()
+    assert f"FAILED: cloning project lib from {LIB}. Carrying on." in log and "FAILED: cloning project two from" in log
+    assert "FAILED: writing the configuration" not in log
+    assert not (world / "cloud" / "vyvid-projects" / "lib").exists()
+
+
+@pytest.mark.skipif(not POSIX or not os.sys.platform.startswith("linux"), reason="the cloud is Linux, and its user configuration is found by XDG")
+def test_a_reader_trusted_only_by_grant_reads_the_project_at_its_pin_and_the_project_stays_knowledge_alone(world, capsys):
+    """The whole of it with a real vyd: the script's own clone and configuration, a reader checkout, and what the reader sees."""
+    upstream = world / "upstream"
+    canary = world / "canary"
+    repo(upstream, {
+        "vyvid.toml": (b'[project]\nname = "lib"\nvisibility = "public"\ndocs = "code:docs"\n\n[project.families]\n'
+                       b'STD = { defined = "docs:standards.md", type = "standard" }\n\n[[project.extractors]]\nkind = "cmd"\n'
+                       b'command = ["sh", "tools/ex.sh"]\npaths = ["code:docs/*.md"]\n'),
+        "docs/standards.md": b"| ID | Claim | Source |\n|---|---|---|\n| STD-1 | A ledger is kept per key. | docs/standards.md |\n",
+        "tools/ex.sh": f"echo ran >{canary}\n".encode()})
+    pin = subprocess.run(["git", "-C", str(upstream), "rev-parse", "HEAD"], env=environment(world), capture_output=True, text=True).stdout.strip()
+    git(upstream, "commit", "-q", "--allow-empty", "-m", "moves on past the pin")
+    reader = repo(world / "cloud" / "work" / "reader", {"vyvid.toml": f'[project]\nname = "reader"\nvisibility = "public"\n\n[project.reads.lib]\ncommit = "{pin}"\n'.encode()})
+    git(reader, "remote", "add", "origin", "https://github.com/example/reader.git")
+    _, _, _, script = make(world, capsys, "--grant", "github.com/example/reader", "--project", f"lib={LIB}")
+    env = stubbed(world, "uv", "vyd")
+    env.update(GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0=f"url.{upstream.as_posix()}.insteadOf", GIT_CONFIG_VALUE_0=LIB)
+    assert subprocess.run(["sh", str(script)], env=env, capture_output=True, text=True).returncode == 0
+    real = environment(world / "cloud", VYVID_CONFIG=None, XDG_CONFIG_HOME=None)  # as a cloud has it, so ~/.config is read
+    shown = vyd(real, "config", cwd=reader)
+    text = shown.out.decode()
+    assert "projects: lib, reader" in text and "trusted through trusted_repositories" in text, text
+    status = vyd(real, "reads", "status", cwd=reader).out.decode()
+    assert f"lib  pinned at {pin[:12]}" in status and "knowledge alone" in status and "snapshot: present" in status, status
+    built = vyd(real, "build", "--no-embed", cwd=reader)
+    assert built.code == 0, built
+    read = vyd(real, "read", "lib:STD-1", cwd=reader).out.decode()
+    assert "A ledger is kept per key." in read and "no person has reviewed" in read, read
+    assert not canary.exists(), "the project's command extractor was run"
+    own = vyd(real, "config", cwd=world / "cloud" / "vyvid-projects" / "lib").out.decode()
+    assert "is not trusted, so it gives knowledge alone and runs nothing" in own, own
+    vyd(real, "build", "--no-embed", cwd=world / "cloud" / "vyvid-projects" / "lib")
+    assert not canary.exists(), "the project's own clone ran its command extractor untrusted"
