@@ -11,7 +11,7 @@ The essential division is:
 - **Domains provide reusable knowledge and procedures.** A project selects domains and adds its own specialisations.
 - **The lifecycle domain provides a development procedure.** Vyvid’s work-board commands support that procedure, but do not autonomously implement, verify, or deliver your software.
 
-This guide describes the implementation at version **0.2.40**, inspected on **4 December 2026**. Examples use a fictional project named `example-service`. Replace its paths, commands, and identifiers with your own.
+This guide describes the implementation at version **0.2.41**, inspected on **4 December 2026**. Examples use a fictional project named `example-service`. Replace its paths, commands, and identifiers with your own.
 
 ---
 
@@ -515,7 +515,7 @@ A script like this one installs the tool at a tag, writes the configuration, clo
 #!/bin/bash
 exec >/tmp/vyd-setup.log 2>&1
 set -x
-uv tool install "git+https://github.com/nebularis/vyvid.git@v0.2.40"
+uv tool install "git+https://github.com/nebularis/vyvid.git@v0.2.41"
 export PATH="$HOME/.local/bin:$PATH"
 mkdir -p ~/.config/vyvid
 cat > ~/.config/vyvid/config.toml <<'EOF2'
@@ -573,7 +573,11 @@ It writes the file and prints only its path, its size against the limit, a finge
 
 The script installs `vyd` at the version that wrote it, writes a configuration for the cloud, runs `vyd kb clone` and `vyd install --client claude-code`, and ends by listing the configured domains in its log at `/tmp/vyd-cloud-setup.log`. The embedded domains are `trust = "own"` and private. Naming a domain means you want it to hold in every session there, so the skills of an embedded domain that declares no `always_rules` are made always on in the cloud alone, by a rule file the script writes in the domain's `.vyd-cloud` folder that imports each skill's `SKILL.md`, and the output says so. On your own machine the same skills still load only when the agent finds them relevant. A domain that declares `always_rules` keeps exactly those. Your public domains are cloned from their `remote`, or from the `origin` of their folder, with an ssh address written as the https address of the same repository, and trust as you configured it. Their git policy is `manual` throughout, so nothing pulls, commits or pushes there. A public domain with no remote is left out, and the output says so. The script always ends with success and carries on past a failed step, saying so in the log, so a failure never stops the session from starting. It ends without `exit`, and gives output back to the setup log, so a project's own setup lines can be pasted after it.
 
-Anyone who can use the environment can read its setup script, so paste this one only into an environment that nobody else uses. The environment's snapshot is rebuilt when you paste again, so paste again after a domain changes. The script has a limit of about 64 KB, and the command warns above it, so name fewer domains or keep the large ones out. The fingerprint is the first 12 hex digits of the SHA-256 of everything after the header comments, and it is written in the header, so you can tell which version of the script an environment holds.
+`--guard NAME` writes a guard for the session from an embedded domain, with `--watch-owner` and `--no-watch-owners` for the owners it watches, and the script installs the hooks and logs the guard's state. Without it the session has no guard, and the output says so for each embedded domain that holds guard lists. [22.10](#2210-the-guard-in-a-cloud-session) describes what the cloud guard is, what it leaves out and what to do where a repository sets its own `core.hooksPath`.
+
+The script needs `uv` to install `vyd`. Where the image has none, the script logs `FAILED: uv was not found, so vyd was not installed` and says that every step that runs `vyd` fails after it, and the session has no domains, skills or guard. Put `uv` in the environment's image, or install it before the script.
+
+Anyone who can use the environment can read its setup script, and so can the agent in the session, which is one of those people and can read the file the script was pasted from. A domain whose text must never reach a transcript is never embedded. Paste this one only into an environment that nobody else uses. The environment's snapshot is rebuilt when you paste again, so paste again after a domain changes. The script has a limit of about 64 KB, and the command warns above it, so name fewer domains or keep the large ones out. The fingerprint is the first 12 hex digits of the SHA-256 of everything after the header comments, and it is written in the header, so you can tell which version of the script an environment holds.
 
 To copy the file to the clipboard, run `pbcopy < ~/cloud-setup.sh` on macOS, or `Get-Content ~/cloud-setup.sh -Raw | Set-Clipboard` in Windows PowerShell, and paste into the environment's setup script field.
 
@@ -3513,8 +3517,8 @@ Where a guard is configured, `vyd install` also writes git hooks into Вивід
 Git runs hooks from `core.hooksPath` instead of a repository’s own `hooks` folder, so each shim runs the guard where it applies and then the repository’s own hook of the same name. All of git’s client-side hooks get a shim, so none of a repository’s own hooks stops running. Three cases are left to you:
 
 - **Another global `core.hooksPath`.** `vyd install` leaves it alone and says so. Run `vyd guard hook <pre-commit|commit-msg|pre-push>` from your own hooks, or unset yours and install again.
-- **A repository with its own `core.hooksPath`**, such as one that uses a hook manager. Git ignores the global setting there, so call `vyd guard hook` from its hooks.
-- **`vyd` missing from `PATH`.** The shim prints a warning and lets the commit through, so a broken tool never stops git.
+- **A repository with its own `core.hooksPath`**, such as one that uses a hook manager. Git ignores the global setting there, so call `vyd guard hook` from its hooks. `vyd guard status` and `vyd context` say when a guarded repository does this, and the rule `vyd install` writes tells an agent to run `vyd guard check` on what it stages before each commit and to tell you that its pushes are not checked.
+- **`vyd` missing from `PATH`.** The shim looks in `~/.local/bin`, where `uv tool install` puts it, before giving up. Where it finds none it prints a warning and lets the commit through, so a broken tool never stops git.
 
 To remove the hooks, run `git config --global --unset core.hooksPath`.
 
@@ -3561,7 +3565,7 @@ You can always override. Set `VYD_GUARD_SKIP` to a reason for the one command:
 VYD_GUARD_SKIP="quoted from a public source, reviewed" git commit
 ```
 
-The guard passes, prints that it was skipped, and appends the time, hook, class, repository and reason to `guard-skips.log` in Вивід’s state folder. The `--no-verify` flag skips the commit hooks and not the push check. The message a blocked agent sees tells it not to bypass the guard, to report the findings by file and line, and to propose a conformant change. Treat an agent that sets the variable itself as a fault.
+The guard passes, prints that it was skipped, and appends the time, hook, class, repository and reason to `guard-skips.log` in Вивід’s state folder. The `--no-verify` flag skips the commit hooks and not the push check. The message a blocked agent sees tells it not to bypass the guard, to report the findings by file and line, and to propose a conformant change. Treat an agent that sets the variable itself as a fault. Where a guard is configured, the always-on rule that `vyd install` writes says that the override is the maintainer's alone, and that an agent never sets it nor commits with `--no-verify`.
 
 ### 22.8 Inspect and test
 
@@ -3571,7 +3575,7 @@ vyd guard check
 vyd guard check --all
 ```
 
-`status` gives the folder’s class, the size of the lists in force and whether the hooks are in place. `check` runs the lists over what is staged, and `--all` over every tracked file. `vyd context` opens with a line when the folder is guarded, so an agent is told as its first act: whether the repository is public, private or unclassified, and whether the hooks are missing.
+`status` gives the folder’s class, where the lists come from and which owners are watched, the size of the lists in force and whether the hooks are in place. `check` runs the lists over what is staged, and `--all` over every tracked file. `vyd context` opens with a line when the folder is guarded, so an agent is told as its first act: whether the repository is public, private or unclassified, and whether the hooks are missing.
 
 ### 22.9 What the guard does not do
 
@@ -3580,13 +3584,40 @@ vyd guard check --all
 - Terms are regular expressions. They find a name, and they do not find a paraphrase or a copy of private text with the name changed. A check for copied text is planned.
 - Whether content is right to publish is a judgement. The `Placement:` trailer makes that judgement visible, and review is where it is made.
 
-### 22.10 Reference
+### 22.10 The guard in a cloud session
+
+A cloud session has a guard only where its setup script writes one. `vyd cloud script` writes no `[framework.guard]` of its own, so a session made from a script without the flag has no hooks, `vyd guard status` there says that no guard is configured, and a `guard` folder in an embedded domain is read by nothing. The output of `vyd cloud script` says so, on a line that starts `NO GUARD:`, for each embedded domain that holds guard lists, and for a machine that has a guard the cloud lacks.
+
+```bash
+vyd cloud script --output ~/cloud-setup.sh --domain lists --domain terms --guard lists --guard terms
+```
+
+`--guard NAME` names a domain whose lists the cloud guard reads. Repeat it for several. The domain must be one the same script embeds with `--domain`, since the cloud guard reads only what the script carries. The cloud's lists are not your machine's. A cloud usually wants one domain of terms and one small domain of lists that keeps `upstreams` and `private-upstreams` at its root ([22.1](#221-keep-the-lists-in-a-private-domain)), naming only the repositories a session works in. So the flag never copies `[framework.guard] domains` from your configuration, and the output names each of your machine's guard domains that the cloud guard leaves out, and says that your extra term files are not carried, so a partial guard never looks whole.
+
+The owners to watch are your own `watch_owners` unless you give others. `--watch-owner HOST/OWNER` replaces them, and repeats, and `--no-watch-owners` watches none. Both need `--guard`. Watching an owner makes every repository under it that is in neither list fail closed, so the script is refused when owners are watched and none of the guard's domains holds an `upstreams` or `private-upstreams` file with an entry. Without one, every commit in such a repository would stop with nothing to fix it. A guard with no such list and no watched owner is allowed and the output warns that it checks nothing, since without a list no repository is public or private.
+
+The output says what the cloud guard is on one line:
+
+```text
+guard: domains terms, lists, watching github.com/example-org
+```
+
+The script writes the guard into the cloud configuration, runs `vyd install --client claude-code`, which with a guard configured writes the hooks into Вивід’s data folder and sets git’s global `core.hooksPath`, and then checks that the setting is there. It writes `vyd guard status` to its log, `/tmp/vyd-cloud-setup.log`, and logs `FAILED: the guard's git hooks are not in place` when the setting is missing. In a public checkout in the session, `vyd guard status` then gives the class, the domains and owners, the size of the lists and `installed`, and a commit that adds a listed term is refused while a clean one passes.
+
+Three things are for you to know.
+
+- **Whether the hooks survive a snapshot is not known here.** The script runs when the environment builds a fresh container, and the hooks and the global git setting are files under the home folder. Vyd cannot see what an environment keeps between runs. A session whose hooks are gone says so in `vyd guard status` and at the head of `vyd context`, and `vyd install --client claude-code` writes them again.
+- **A repository with its own `core.hooksPath`** is not guarded by the global hooks, as in [22.3](#223-install-the-hooks). `vyd guard status` and `vyd context` say so there. The rule that `vyd install` writes tells the agent to run `vyd guard check` on what it stages before each commit and to tell you that its pushes are not checked. To check them, call `vyd guard hook` from that repository’s own hooks.
+- **The agent can read the setup script.** The script is readable by everyone who can use the environment, and the agent in the session is one of them, so a guard’s `deny-terms` are text the agent can read, even though a finding names a file, a line and an entry number and never the term. A domain whose text must never reach a transcript is not embedded, and the cloud guard then does not have its lists.
+
+### 22.11 Reference
 
 | Item | Meaning |
 |---|---|
 | `[framework.guard]` | `domains`, `watch_owners`, `terms`, `public_terms` |
 | `vyd install [--no-git-hooks] [--dry-run]` | writes the hooks and sets git’s global `core.hooksPath` where a guard is configured |
-| `vyd guard status [--in folder]` | class, lists, hook state |
+| `vyd guard status [--in folder]` | class, where the lists come from, the owners watched, the lists’ size, hook state |
+| `vyd cloud script --guard NAME [--watch-owner HOST/OWNER \| --no-watch-owners]` | a guard in a cloud session, from embedded domains ([22.10](#2210-the-guard-in-a-cloud-session)) |
 | `vyd guard check [--all] [--in folder]` | the staged lines, or every tracked file, against the lists. Exits 1 on a blocking finding |
 | `vyd guard hook <name> [args]` | what the hooks run |
 | `VYD_GUARD_SKIP` | the maintainer’s override, with a reason, which is logged |

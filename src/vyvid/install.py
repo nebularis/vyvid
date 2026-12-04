@@ -46,6 +46,15 @@ At a handoff, report the questions the index answered weakly with `vyd misses --
 """
 
 
+GUARD_RULE = """
+Where `vyd context` says a repository is guarded, its commits and pushes are checked against private lists. A finding names a file and a line and never the term. Report it to the maintainer, and propose a change that keeps the meaning without it.
+
+Never set `VYD_GUARD_SKIP`, which is the maintainer's override and no one else's, and never commit with `--no-verify`.
+
+Where the context says a repository sets its own `core.hooksPath`, git does not run the guard there. Run `vyd guard check` on what you stage before each commit, and tell the maintainer that its pushes are not checked.
+"""
+
+
 def generated(text: str) -> bool:
     """Whether a file was written by this command. A skill's marker follows its front matter, so any
     of the first lines may hold it."""
@@ -104,7 +113,7 @@ def files(config: Config, root: Path, client: str = "claude-code") -> list[tuple
     """Every file to write under ``root`` for ``client``, with its text."""
     out = [(root / "skills" / REVIEW_SKILL / "SKILL.md", review_skill())]
     if client in HAS_RULES:
-        out += [(root / "rules" / "vyvid.md", f"{MARK}\n\n{RULE}"), (root / "agents" / f"{REVIEWER}.md", reviewer_agent())]
+        out += [(root / "rules" / "vyvid.md", f"{MARK}\n\n{RULE}{GUARD_RULE if config.guard.on else ''}"), (root / "agents" / f"{REVIEWER}.md", reviewer_agent())]
     for d in for_user(config):
         shipped = found(d)
         if not shipped or any(p.is_file() for p in d.readable(d.rules)) or d.recipes:

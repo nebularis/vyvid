@@ -231,7 +231,7 @@ def installed(tmp_path, monkeypatch, machine):
 def test_install_writes_a_shim_for_every_client_hook_and_leaves_another_hookspath_alone(tmp_path, monkeypatch, machine):
     installed(tmp_path, monkeypatch, machine)
     assert {p.name for p in guard.hook_dir().iterdir()} == set(guard.ALL_HOOKS)
-    assert "vyd guard hook" in (guard.hook_dir() / "pre-push").read_text() and "vyd guard" not in (guard.hook_dir() / "post-merge").read_text()
+    assert "guard hook \"$hook\"" in (guard.hook_dir() / "pre-push").read_text() and "vyd guard" not in (guard.hook_dir() / "post-merge").read_text()
     subprocess.run(["git", "config", "--global", "core.hooksPath", "/elsewhere"], check=True)
     assert guard.hooks_state() == "other" and guard.install_hooks(False) == 1
     assert subprocess.run(["git", "config", "--global", "--get", "core.hooksPath"], capture_output=True, text=True).stdout.strip() == "/elsewhere"

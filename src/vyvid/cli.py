@@ -248,6 +248,7 @@ def guard_command(arguments) -> int:
         report.say("folder", f"{folder.resolve()}: {where}", f"{folder.resolve()}: {where}")
         report.say("lists", f"{len(lists.public)} public and {len(lists.private)} private repositories, {len(lists.deny)} terms for all, "
                             f"{len(lists.public_deny)} for public, {len(lists.warn)} warnings, {len(lists.never_track)} never-track and {len(lists.sensitive)} sensitive paths")
+        report.say("guard", guard.describe(config))
         report.say("git hooks", guard.hooks_state())
         for line in guard.status_lines(config, folder):
             report.say("note", line, line)
@@ -1051,6 +1052,9 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--grant", action="append", default=[], metavar="REMOTE", help="a repository whose vyvid.toml the cloud trusts, written as host/owner/repository. Repeat for several")
     p.add_argument("--project", action="append", default=[], metavar="NAME=REMOTE[=~/PATH]", help="a public project that another project reads, cloned in full from its https REMOTE to PATH, under ~/ and ~/vyvid-projects/NAME by default, and read as knowledge alone. Repeat for several")
     p.add_argument("--reviewed", action="append", default=[], metavar="READER:NAME=COMMIT", help="you have reviewed the read of project NAME at this full commit for READER, so READER may carry the skills and recipes it names from it. You are the reviewer. Needs a person at a terminal. Repeat for several")
+    p.add_argument("--guard", action="append", default=[], metavar="NAME", help="an embedded domain whose guard lists the cloud guard reads, and whose hooks the script installs. A domain you also named with --domain. The cloud's lists are its own, so name each. Repeat for several")
+    p.add_argument("--watch-owner", action="append", default=None, metavar="HOST/OWNER", help="with --guard, an owner whose repositories fail closed where listed nowhere, in place of your own watch_owners. Repeat for several")
+    p.add_argument("--no-watch-owners", action="store_true", help="with --guard, watch no owner, in place of your own watch_owners")
     p.add_argument("--run", metavar="PATH", help="a setup script of the project's own, as a path inside its repository, run from the session's checkout after the rest")
     p.add_argument("--dry-run", action="store_true", help="say what would be written and write nothing")
     sub.add_parser("config", help="where the configuration is read from, whether it is sound and trusted, the domains set aside, and the folder's vyvid.toml").add_argument("folder", nargs="?", default=".")
@@ -1126,7 +1130,10 @@ def main(argv: list[str] | None = None) -> int:
         if arguments.command == "store":
             return store_command(arguments)
         if arguments.command == "cloud":
-            return cloud.command(arguments.output, arguments.domain, arguments.grant, arguments.dry_run, arguments.run, arguments.project, arguments.reviewed, _person)
+            if arguments.watch_owner and arguments.no_watch_owners:
+                parser.error("--watch-owner and --no-watch-owners are two answers to one question. Give one")
+            return cloud.command(arguments.output, arguments.domain, arguments.grant, arguments.dry_run, arguments.run, arguments.project, arguments.reviewed, _person,
+                                 guard=arguments.guard, owners=[] if arguments.no_watch_owners else arguments.watch_owner)
         if arguments.command == "domain":
             if arguments.domain_command == "add":
                 return configure.domain_add(arguments.name, arguments.path, arguments.remote, arguments.trust, arguments.commit, arguments.visibility,

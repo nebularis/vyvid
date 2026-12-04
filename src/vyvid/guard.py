@@ -353,8 +353,9 @@ def shim(name: str) -> str:
     """A hook that runs the guard where it applies, then the repository's own hook of the same name."""
     guarded = name in GUARDED_HOOKS
     read = 'input=$(mktemp) && cat > "$input"' if name == "pre-push" else 'input=/dev/null'
-    run = ('if command -v vyd >/dev/null 2>&1; then\n  vyd guard hook "$hook" "$@" < "$input" || { status=$?; [ "$input" != /dev/null ] && rm -f "$input"; exit $status; }\n'
-           'else\n  echo "vyd guard: vyd is not on PATH, so this was not checked" >&2\nfi\n') if guarded else ""
+    run = ('if command -v vyd >/dev/null 2>&1; then vyd_bin=vyd; elif [ -x "$HOME/.local/bin/vyd" ]; then vyd_bin="$HOME/.local/bin/vyd"; else vyd_bin=; fi\n'
+           'if [ -n "$vyd_bin" ]; then\n  "$vyd_bin" guard hook "$hook" "$@" < "$input" || { status=$?; [ "$input" != /dev/null ] && rm -f "$input"; exit $status; }\n'
+           'else\n  echo "vyd guard: vyd is neither on PATH nor in $HOME/.local/bin, so this was not checked" >&2\nfi\n') if guarded else ""
     return ("#!/bin/sh\n# Written by vyd install --client. Runs the guard, then the repository's own hook, since hooksPath replaces its folder.\n"
             f'hook={name}\n{read}\n{run}'
             'common=$(git rev-parse --git-common-dir 2>/dev/null)\nown="$common/hooks/$hook"\n'
@@ -397,6 +398,21 @@ def install_hooks(dry_run: bool) -> int:
     return 0
 
 
+def describe(config: Config) -> str:
+    """One line saying where the guard's lists come from and which owners it watches."""
+    guard = config.guard
+    sources = [f"domains {', '.join(guard.domains)}"] if guard.domains else []
+    if extra := len(guard.terms) + len(guard.public_terms):
+        sources.append(f"{extra} extra term file{'' if extra == 1 else 's'}")
+    return f"{', '.join(sources) or 'no domain'}, watching {', '.join(guard.watch_owners) or 'no owner'}"
+
+
+def own_hooks(folder: Path) -> str:
+    """The ``core.hooksPath`` the repository at ``folder`` sets for itself, which git uses in place of the global one. Empty if none."""
+    done = subprocess.run(["git", "-C", str(folder), "config", "--local", "--get", "core.hooksPath"], capture_output=True, text=True, encoding="utf-8", errors="replace")
+    return done.stdout.strip() if done.returncode == 0 else ""
+
+
 def status_lines(config: Config, folder: Path) -> list[str]:
     """What `vyd context` and `vyd guard status` say of a folder: its class and whether the hooks are in place."""
     if not config.guard.on:
@@ -412,5 +428,8 @@ def status_lines(config: Config, folder: Path) -> list[str]:
         out.append(f"NOT CLASSIFIED: {verdict.repo} is under a watched owner and in neither list, so a commit here stops until the maintainer classifies it")
     if verdict.kind != "none" and hooks_state() != "installed":
         out.append("NOTE: the guard's git hooks are not installed here, so nothing is checked at commit. Run vyd install")
+    if verdict.kind != "none" and (own := own_hooks(folder)) and Path(own).expanduser().resolve() != hook_dir().resolve():
+        out.append(f"NOTE: this repository sets its own core.hooksPath ({own}), which git uses in place of the guard's hooks, so nothing is checked at commit or push here. "
+                   "Run vyd guard check on what you stage before each commit, and tell the maintainer that the push is not checked")
     out += [f"NOTE: {p}" for p in lists.problems]
     return out

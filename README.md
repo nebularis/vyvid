@@ -980,7 +980,7 @@ The files a module's README generates for a role, in order.
 
 ### The guard
 
-The guard keeps the terms of your private lists out of public repositories, at commit and at push. It is configured with `[framework.guard]`, and `vyd install` sets git's global `core.hooksPath` to its hooks. The guide's chapter on the guard has the lists and their formats.
+The guard keeps the terms of your private lists out of public repositories, at commit and at push. It is configured with `[framework.guard]`, and `vyd install` sets git's global `core.hooksPath` to its hooks. The guide's chapter on the guard has the lists and their formats, and how a cloud session gets a guard with `vyd cloud script --guard`.
 
 #### `vyd guard status`
 
@@ -988,7 +988,7 @@ The guard keeps the terms of your private lists out of public repositories, at c
 vyd guard status [--in folder]
 ```
 
-The folder's class, `public`, `private`, `unclassified` or none, the lists in force and their sizes, and whether the git hooks are in place.
+The folder's class, `public`, `private`, `unclassified` or none, where the lists come from and which owners are watched, the lists in force and their sizes, and whether the git hooks are in place. A guarded repository that sets its own `core.hooksPath` is named, since git then runs none of the guard's hooks there.
 
 #### `vyd guard check`
 
@@ -1018,7 +1018,7 @@ What the git hooks run. `pre-commit` reads the lines and paths a commit adds, `c
 #### `vyd cloud script`
 
 ```bash
-vyd cloud script --output <file> [--domain name[=~/path] ...] [--grant host/owner/repository ...] [--project name=remote[=~/path] ...] [--reviewed reader:name=commit ...] [--run path] [--dry-run]
+vyd cloud script --output <file> [--domain name[=~/path] ...] [--grant host/owner/repository ...] [--project name=remote[=~/path] ...] [--reviewed reader:name=commit ...] [--guard name ...] [--watch-owner host/owner ... | --no-watch-owners] [--run path] [--dry-run]
 ```
 
 Writes the setup script for a cloud environment. It installs `vyd` at the running version, embeds the files of the private domains you name, clones the public domains, writes a configuration, runs `vyd install`, and with `--run` ends by running a setup script of the project's own from the session's checkout.
@@ -1030,12 +1030,17 @@ Writes the setup script for a cloud environment. It installs `vyd` at the runnin
 | `--grant` | a repository whose `vyvid.toml` the cloud trusts, in `trusted_repositories`. Repeat for several |
 | `--project` | a public project that another project reads, cloned in full from its https remote to `~/vyvid-projects/NAME` or the path after a second `=`, and configured as a project with no trust, with `fetch_reads` on in the cloud configuration. Repeat for several |
 | `--reviewed` | you have reviewed the read of `name` at that full commit for `reader`, which may then carry the skills and recipes it names. You are the reviewer, so a person must run it at a terminal. It lapses when the reader's pin moves. Repeat for several |
+| `--guard` | an embedded domain whose `guard` lists, and `upstreams` and `private-upstreams`, the cloud guard reads. It must also be named with `--domain`. Your machine's guard domains are not copied. The script installs the hooks and logs `vyd guard status`. Repeat for several |
+| `--watch-owner` | with `--guard`, an owner whose repositories fail closed where listed nowhere, in place of your own `watch_owners`. Repeat for several |
+| `--no-watch-owners` | with `--guard`, watch none |
 | `--run` | a setup script inside the project's repository, run last |
 | `--dry-run` | say what would be written and write nothing |
 
 - The script holds private text, so it is written to a file and never printed. The command prints only the path, the size against the 64 KB limit of a setup script, a fingerprint and a line for each domain.
 - Only the domains you name are embedded, never every private domain. Each must be a git repository, and only the files git tracks are carried.
-- Anyone who can use the environment can read its setup script, so paste it only into an environment nobody else uses, and paste it again after a domain changes.
+- Anyone who can use the environment can read its setup script, and so can the agent in the session. Paste it only into an environment nobody else uses, never embed a domain whose text must stay out of a transcript, and paste it again after a domain changes.
+- Without `--guard` a session has no guard, and the output says so on a line starting `NO GUARD:` for each embedded domain that holds guard lists. With it, the output names the guard's domains and owners, the machine's guard domains it leaves out, and refuses watched owners when no guard domain holds an `upstreams` or `private-upstreams` entry.
+- Where the image has no `uv`, the script logs that `vyd` was not installed and what that costs.
 - In the cloud, the skills of an embedded domain that declares no `always_rules` are always on, whatever they do on your own machine. A domain that declares `always_rules` keeps exactly those.
 - `--run` takes a plain path of letters, digits, `.`, `_`, `-` and `/`, and the script says in setup's output when no checkout holds it.
 

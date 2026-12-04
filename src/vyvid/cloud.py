@@ -5,6 +5,9 @@ A cloud session cannot clone a private repository, and the only place private te
 script carries the files of the private domains the person names, each as base64, and the configuration that makes them
 domains, and clones the public ones. It is written to a file and never printed, since it holds private text. Nothing is
 embedded that was not named. The configuration inside it is checked by the real loader before the script is written.
+
+A cloud session has a guard only where the script is told to write one: ``--guard`` names the embedded domains whose lists it
+reads, since the lists on the person's machine are not the cloud's. The script then installs the hooks, as ``vyd install`` does.
 """
 
 from __future__ import annotations
@@ -197,16 +200,42 @@ def run_lines(path: str) -> list[str]:
             "true"]
 
 
+CLASSES = ("upstreams", "private-upstreams")  # the files that say which repositories are public and which are private, at a domain's root or in its guard folder
+
+
+def guard_files(files: list[tuple[str, bytes]]) -> list[str]:
+    """The tracked files a guard reads: its folder, and the lists of repositories that a domain may keep at its root."""
+    return [rel for rel, _ in files if rel.startswith("guard/") or rel in CLASSES]
+
+
+def classifies(files: list[tuple[str, bytes]]) -> bool:
+    """Whether a domain's upstreams or private-upstreams holds an entry, which is all that makes a repository public or private."""
+    return any(rel in CLASSES + tuple(f"guard/{c}" for c in CLASSES) and any(line.strip() and not line.strip().startswith("#")
+                                                                              for line in data.decode("utf-8", "replace").splitlines())
+               for rel, data in files)
+
+
+def owner_spec(item: str) -> str:
+    """A ``--watch-owner`` as the guard reads it. Raises Refusal for anything but host/owner."""
+    owner = item.strip().lower()
+    if not cf.OWNER_RE.match(owner):
+        raise Refusal(f"--watch-owner {item}: write it as host/owner, such as github.com/example")
+    return owner
+
+
 def build(config: cf.Config, named: list[str], grants: list[str], run: str | None = None,
-          projects: list[str] | None = None, reviewed: list[str] | None = None) -> tuple[str, list[str], str]:
-    """The script's text, the lines that say what went into it, and its fingerprint. Raises Refusal."""
+          projects: list[str] | None = None, reviewed: list[str] | None = None, guard: list[str] | None = None,
+          owners: list[str] | None = None) -> tuple[str, list[str], str]:
+    """The script's text, the lines that say what went into it, and its fingerprint. Raises Refusal.
+    ``guard`` names embedded domains that supply the cloud guard's lists. ``owners`` are the watched ``host/owner`` entries, the
+    configuration's own where it is None and none where it is empty."""
     chosen: dict[str, str | None] = {}
     for item in named:
         name, _, given = item.partition("=")
         if name not in config.domains:
             raise Refusal(f"domain {name} is not in the configuration")
         chosen[name] = given if "=" in item else None
-    embedded, notes, public, always = {}, [], [], {}
+    embedded, notes, public, always, held, listed = {}, [], [], {}, {}, {}
     for name, scope in config.domains.items():
         if name in chosen:
             if scope.path is None:
@@ -214,6 +243,7 @@ def build(config: cf.Config, named: list[str], grants: list[str], run: str | Non
             files = tracked(name, scope.path)
             place = destination(name, scope, chosen[name])
             embedded[name] = (place, files)
+            held[name], listed[name] = guard_files(files), classifies(files)
             notes.append(f"domain {name}: embedded, {len(files)} file{'' if len(files) == 1 else 's'} at {place}")
             if not scope.always_rules and (skills := skill_files(scope, files)):
                 always[name] = always_rule(name, place, skills)
@@ -232,6 +262,34 @@ def build(config: cf.Config, named: list[str], grants: list[str], run: str | Non
                      "visibility": "public", "git": {"pull": "manual", "commit": "manual", "push": "manual"}}
             public.append(entry)
             notes.append(f"domain {name}: cloned from {https(remote)}")
+    guarded = list(dict.fromkeys(guard or []))
+    if owners is not None and not guarded:
+        raise Refusal("--watch-owner and --no-watch-owners need --guard, since only a guard watches owners")
+    for g in guarded:
+        if g not in embedded:
+            raise Refusal(f"--guard {g}: the script does not embed domain {g}, and a guard reads only the lists of a domain it carries. Name it with --domain {g} as well")
+        if not held[g]:
+            raise Refusal(f"--guard {g}: domain {g} tracks no guard folder and no upstreams or private-upstreams file, so it holds no list for a guard to read")
+    watching = tuple(dict.fromkeys(owner_spec(o) for o in (config.guard.watch_owners if owners is None else owners))) if guarded else ()
+    if watching and not any(listed[g] for g in guarded):
+        raise Refusal(f"the guard would watch {', '.join(watching)}, and none of {', '.join(guarded)} holds an upstreams or private-upstreams file with an entry. "
+                      "Every repository under a watched owner would be in neither list, so every commit in one would stop. Add the lists to a guard domain, or watch no owner with --no-watch-owners")
+    if guarded:
+        notes.append(f"guard: domains {', '.join(guarded)}, watching {', '.join(watching) or 'no owner'}. The script installs its git hooks and writes the guard's state to its log")
+        if not any(listed[g] for g in guarded):
+            notes.append(f"WARNING: none of {', '.join(guarded)} holds an upstreams or private-upstreams entry, so no repository is public or private to the guard, and it checks nothing")
+        if left := [d for d in config.guard.domains if d not in guarded]:
+            notes.append(f"guard: your machine's guard also reads {', '.join(left)}, which the cloud guard does not, so the lists of {'it' if len(left) == 1 else 'them'} do not apply in the cloud")
+        if config.guard.terms or config.guard.public_terms:
+            notes.append("guard: your machine's extra term files (terms, public_terms) are not carried, so they do not apply in the cloud")
+        if dropped := [o for o in config.guard.watch_owners if o not in watching]:
+            notes.append(f"guard: your machine watches {', '.join(dropped)}, which the cloud guard does not")
+    elif config.guard.on:
+        notes.append(f"NO GUARD: your machine's guard (domains {', '.join(config.guard.domains) or 'none'}) is not carried, and this script configures none, so a cloud session has no guard. Name an embedded domain with --guard")
+    for name in embedded:
+        if held[name] and name not in guarded:
+            notes.append(f"{'guard: ' if guarded else 'NO GUARD: '}domain {name} holds guard lists ({len(held[name])} file{'' if len(held[name]) == 1 else 's'}) that "
+                         + ("the cloud guard does not read. Add --guard " + name if guarded else "nothing in the cloud reads, since this script configures no guard. Add --guard " + name))
     kept: list[tuple[str, str, str]] = []
     taken = [place for place, _ in embedded.values()]
     for item in projects or []:
@@ -257,6 +315,8 @@ def build(config: cf.Config, named: list[str], grants: list[str], run: str | Non
     if kept:
         notes.append("fetch_reads is on in the cloud configuration, so a read whose pin the clone lacks fetches it from origin, and after a failure waits longer and tries for less time")
     blocks = [_block("framework", framework, array=False)]
+    if guarded:
+        blocks.append(_block("framework.guard", {"domains": guarded, **({"watch_owners": list(watching)} if watching else {})}, array=False))
     blocks += [_block("domains", {"name": n, "path": place, "trust": "own", "visibility": "private",
                                   **({"always_rules": f"self:{ALWAYS}/{n}.md"} if n in always else {})}) for n, (place, _) in embedded.items()]
     blocks += [_block("domains", e) for e in public]
@@ -274,7 +334,11 @@ def build(config: cf.Config, named: list[str], grants: list[str], run: str | Non
     body = ['LOG="${VYD_CLOUD_LOG:-/tmp/vyd-cloud-setup.log}"', 'exec 3>&1 4>&2 >"$LOG" 2>&1',
             'fail() { echo "FAILED: $1. Carrying on."; }',
             'export PATH="$HOME/.local/bin:$PATH"',
-            f'uv tool install --force "{INSTALL}@v{__version__}" || fail "installing vyd"',
+            'if command -v uv >/dev/null 2>&1; then',
+            f'  uv tool install --force "{INSTALL}@v{__version__}" || fail "installing vyd"',
+            'else',
+            '  fail "uv was not found, so vyd was not installed. Each step below that runs vyd fails, and this session has no domains, skills or guard. Put uv in the environment\'s image, or install it before this script"',
+            'fi',
             'put() { mkdir -p "$(dirname "$1")" && base64 -d >"$1"; }']
     for name, (place, files) in embedded.items():
         for rel, data in files + ([(f"{ALWAYS}/{name}.md", always[name])] if name in always else []):
@@ -288,6 +352,9 @@ def build(config: cf.Config, named: list[str], grants: list[str], run: str | Non
              *[line for reader, reads in reviews.items() for line in reviewed_lines(reader, reads)],
              'vyd kb clone || fail "cloning the public domains"',
              'vyd install --client claude-code || fail "installing the client files"',
+             *(['# The guard\'s hooks are in git\'s global configuration, so the log says whether they are in place.',
+                'git config --global --get core.hooksPath >/dev/null || fail "the guard\'s git hooks are not in place, so no commit in this session is checked"',
+                'vyd guard status || fail "reading the guard\'s state"'] if guarded else []),
              "vyd --version", "vyd config | grep -E '^(configuration|domains):'",
              "# Output goes back where it went, and the script ends with success without exit, so lines pasted after it run.",
              'exec 1>&3 2>&4 3>&- 4>&-', "true", *(run_lines(run) if run is not None else [])]
@@ -300,11 +367,12 @@ def build(config: cf.Config, named: list[str], grants: list[str], run: str | Non
 
 
 def command(output: str, domains: list[str], grants: list[str], dry_run: bool, run: str | None = None,
-            projects: list[str] | None = None, reviewed: list[str] | None = None, person: Callable[[], bool] = lambda: False) -> int:
+            projects: list[str] | None = None, reviewed: list[str] | None = None, person: Callable[[], bool] = lambda: False, *,
+            guard: list[str] | None = None, owners: list[str] | None = None) -> int:
     try:
         if reviewed and not dry_run and not person():
             raise Refusal("--reviewed records a review, which lets a read bring skills and recipes into a project. A person must run this command, in a terminal")
-        text, notes, digest = build(cf.load(), domains, grants, run, projects, reviewed)
+        text, notes, digest = build(cf.load(), domains, grants, run, projects, reviewed, guard, owners)
         if run is not None:
             notes.append(f"then runs {run} from the session's checkout")
         data = text.encode()
