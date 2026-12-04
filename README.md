@@ -976,7 +976,7 @@ What the git hooks run. `pre-commit` reads the lines and paths a commit adds, `c
 #### `vyd cloud script`
 
 ```bash
-vyd cloud script --output <file> [--domain name[=~/path] ...] [--grant host/owner/repository ...] [--project name=remote[=~/path] ...] [--run path] [--dry-run]
+vyd cloud script --output <file> [--domain name[=~/path] ...] [--grant host/owner/repository ...] [--project name=remote[=~/path] ...] [--reviewed reader:name=commit ...] [--run path] [--dry-run]
 ```
 
 Writes the setup script for a cloud environment. It installs `vyd` at the running version, embeds the files of the private domains you name, clones the public domains, writes a configuration, runs `vyd install`, and with `--run` ends by running a setup script of the project's own from the session's checkout.
@@ -987,6 +987,7 @@ Writes the setup script for a cloud environment. It installs `vyd` at the runnin
 | `--domain` | a private domain to embed, and after `=` where to write it under `~/` in the cloud. Repeat for several |
 | `--grant` | a repository whose `vyvid.toml` the cloud trusts, in `trusted_repositories`. Repeat for several |
 | `--project` | a public project that another project reads, cloned in full from its https remote to `~/vyvid-projects/NAME` or the path after a second `=`, and configured as a project with no trust. Repeat for several |
+| `--reviewed` | you have reviewed the read of `name` at that full commit for `reader`, which may then carry the skills and recipes it names. You are the reviewer, so a person must run it at a terminal. It lapses when the reader's pin moves. Repeat for several |
 | `--run` | a setup script inside the project's repository, run last |
 | `--dry-run` | say what would be written and write nothing |
 

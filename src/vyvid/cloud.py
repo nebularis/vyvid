@@ -16,6 +16,7 @@ import re
 import shlex
 import subprocess
 import sys
+from collections.abc import Callable
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -145,6 +146,43 @@ def project_lines(name: str, remote: str, place: str) -> list[str]:
             f'else mkdir -p "$(dirname {where})" && GIT_TERMINAL_PROMPT=0 git clone --quiet {shlex.quote(remote)} {where} || fail "cloning project {name} from {shlex.quote(remote)}"; fi']
 
 
+def reviewed_spec(item: str, projects: set[str]) -> tuple[str, str, str]:
+    """A ``--reviewed READER:NAME=COMMIT`` as the reader, the project it reads and the full commit reviewed. Raises Refusal for a
+    read of a project the script does not clone, a reader that is itself cloned, and anything but a whole commit, since a person
+    reviews one commit and a prefix could name another later."""
+    head, sep, commit = item.partition("=")
+    reader, colon, name = head.partition(":")
+    label = f"--reviewed {item}"
+    if not (sep and colon and cf.NAME_RE.match(reader) and cf.NAME_RE.match(name)):
+        raise Refusal(f"{label}: write it as READER:NAME=COMMIT, the project that reads, the project it reads and the full commit you reviewed")
+    if reader == name:
+        raise Refusal(f"{label}: a project never reads itself")
+    if name not in projects:
+        raise Refusal(f"{label}: '{name}' is not cloned by this script, so name it with --project {name}=REMOTE")
+    if reader in projects:
+        raise Refusal(f"{label}: '{reader}' is cloned with --project, and the reader is the session's own checkout")
+    if not cf.FULL_COMMIT_RE.fullmatch(commit):  # `$` also matches before a newline, which would write a second line
+        raise Refusal(f"{label}: the commit must be a full commit of 40 or 64 hexadecimal characters")
+    return reader, name, commit.lower()
+
+
+def review_entry(reader: str, reads: dict[str, str], code: str = "%s") -> str:
+    """The user's record of what was reviewed for ``reader``, as TOML with ``\\n`` written for ``printf`` to turn into lines."""
+    text = f'[[projects]]\nname = "{reader}"\ncode = "{code}"\n\n[projects.reviewed_reads]\n' + "".join(f'{n} = "{c}"\n' for n, c in reads.items())
+    return "\\n" + text.replace("\n", "\\n")
+
+
+def reviewed_lines(reader: str, reads: dict[str, str]) -> list[str]:
+    """Lines that write that record once ``reader``'s checkout is found, which is where a cloud session starts setup, or a folder
+    under /home/user holding the ``vyvid.toml`` that names it. The record needs a code folder, and the script cannot know it before
+    the session has one. Without a checkout nothing is written, and the read gives knowledge alone."""
+    find = (f'd=$(for f in /home/user/*/{cf.PROJECT_FILE} "$PWD/{cf.PROJECT_FILE}"; do '
+            f'grep -Eq \'^name[[:space:]]*=[[:space:]]*"{reader}"\' "$f" 2>/dev/null && {{ dirname "$f"; break; }}; done)')
+    return [f"# The review of what {reader} reads, recorded once its checkout is found.", find, 'case "$d" in',
+            f'  ""|*[!A-Za-z0-9._/@+-]*) fail "finding the checkout of {reader}, so its review is not recorded and its reads give knowledge alone" ;;',
+            f"  *) printf '{review_entry(reader, reads)}' \"$d\" >>\"$HOME/.config/vyvid/config.toml\" || fail \"recording the review for {reader}\" ;;", "esac"]
+
+
 RUNNABLE = re.compile(r"[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*")
 
 
@@ -160,7 +198,7 @@ def run_lines(path: str) -> list[str]:
 
 
 def build(config: cf.Config, named: list[str], grants: list[str], run: str | None = None,
-          projects: list[str] | None = None) -> tuple[str, list[str], str]:
+          projects: list[str] | None = None, reviewed: list[str] | None = None) -> tuple[str, list[str], str]:
     """The script's text, the lines that say what went into it, and its fingerprint. Raises Refusal."""
     chosen: dict[str, str | None] = {}
     for item in named:
@@ -204,6 +242,17 @@ def build(config: cf.Config, named: list[str], grants: list[str], run: str | Non
         taken.append(spec[2])
         notes.append(f"project {spec[0]}: cloned in full from {spec[1]} to {spec[2]}, and read as knowledge alone. No trust is granted to it,"
                      f" so its own vyvid.toml runs nothing. A project that pins a commit of it reads that commit")
+    reviews: dict[str, dict[str, str]] = {}
+    for item in reviewed or []:
+        reader, name, commit = reviewed_spec(item, {k[0] for k in kept})
+        if name in reviews.get(reader, {}):
+            raise Refusal(f"--reviewed {reader}:{name} is given twice")
+        reviews.setdefault(reader, {})[name] = commit
+        notes.append(f"REVIEW: you, the person generating this script, are the reviewer of {name} at {commit} for {reader}. {reader} will carry the "
+                     f"skills and recipes it names from {name} at that commit into its sessions, as if you had run vyd reads review there. "
+                     f"Read what {name} would bring at that commit first. It lapses if {reader}'s pin moves, and then the read gives knowledge alone")
+        if not grants:
+            notes.append(f"{reader}: no --grant, so its vyvid.toml may not be trusted in the cloud, and the read it declares may not be made")
     framework = {"kb": "~/vyvid-kb", "glue": "stop", **({"trusted_repositories": grants} if grants else {})}
     blocks = [_block("framework", framework, array=False)]
     blocks += [_block("domains", {"name": n, "path": place, "trust": "own", "visibility": "private",
@@ -211,8 +260,10 @@ def build(config: cf.Config, named: list[str], grants: list[str], run: str | Non
     blocks += [_block("domains", e) for e in public]
     blocks += [_block("projects", {"name": n, "code": place}) for n, _, place in kept]
     toml = "\n\n".join("\n".join(b) for b in blocks) + "\n"
+    # The reviews are appended by the script once the reader's checkout is found. Here they are checked with a stand-in folder.
+    checked = toml + "".join("\n" + review_entry(r, v, "~/checkout").replace("\\n", "\n") for r, v in reviews.items())
     try:
-        cf.load(Path("cloud-config.toml"), toml)
+        cf.load(Path("cloud-config.toml"), checked)
     except cf.ConfigError as error:
         raise Refusal("the configuration for the cloud environment cannot be used:", *error.problems) from error
     if "VYD_CONFIG" in toml:
@@ -232,6 +283,7 @@ def build(config: cf.Config, named: list[str], grants: list[str], run: str | Non
     body += ['mkdir -p "$HOME/.config/vyvid" || fail "making the configuration folder"',
              "# The cloud runs Linux, so this is where the configuration is read from.",
              'cat >"$HOME/.config/vyvid/config.toml" <<\'VYD_CONFIG\' || fail "writing the configuration"', toml.rstrip("\n"), "VYD_CONFIG",
+             *[line for reader, reads in reviews.items() for line in reviewed_lines(reader, reads)],
              'vyd kb clone || fail "cloning the public domains"',
              'vyd install --client claude-code || fail "installing the client files"',
              "vyd --version", "vyd config | grep -E '^(configuration|domains):'",
@@ -246,9 +298,11 @@ def build(config: cf.Config, named: list[str], grants: list[str], run: str | Non
 
 
 def command(output: str, domains: list[str], grants: list[str], dry_run: bool, run: str | None = None,
-            projects: list[str] | None = None) -> int:
+            projects: list[str] | None = None, reviewed: list[str] | None = None, person: Callable[[], bool] = lambda: False) -> int:
     try:
-        text, notes, digest = build(cf.load(), domains, grants, run, projects)
+        if reviewed and not dry_run and not person():
+            raise Refusal("--reviewed records a review, which lets a read bring skills and recipes into a project. A person must run this command, in a terminal")
+        text, notes, digest = build(cf.load(), domains, grants, run, projects, reviewed)
         if run is not None:
             notes.append(f"then runs {run} from the session's checkout")
         data = text.encode()

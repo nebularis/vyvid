@@ -5,6 +5,7 @@ public ones and exits 0. Scratch homes, stub tools and local git repositories on
 from __future__ import annotations
 
 import os
+import shutil
 import stat
 import subprocess
 from pathlib import Path
@@ -455,3 +456,101 @@ def test_a_reader_trusted_only_by_grant_reads_the_project_at_its_pin_and_the_pro
     assert "is not trusted, so it gives knowledge alone and runs nothing" in own, own
     vyd(real, "build", "--no-embed", cwd=world / "cloud" / "vyvid-projects" / "lib")
     assert not canary.exists(), "the project's own clone ran its command extractor untrusted"
+
+
+# -- --reviewed: the person generating the script is the reviewer of a read ---------------------------------------------
+
+COMMIT = "ab" * 20
+
+
+@pytest.fixture
+def person(monkeypatch):
+    monkeypatch.setattr(cli, "_person", lambda: True)
+
+
+def test_a_review_is_recorded_by_the_script_for_the_checkout_it_finds_and_the_output_says_who_the_reviewer_is(world, capsys, person):
+    code, out, err, script = make(world, capsys, "--project", f"lib={LIB}", "--reviewed", f"reader:lib={COMMIT.upper()}")
+    assert code == 0, err
+    review = next(line for line in out.splitlines() if line.startswith("REVIEW:"))
+    assert f"you, the person generating this script, are the reviewer of lib at {COMMIT} for reader" in review
+    assert "lapses if reader's pin moves" in review and "no --grant" in out
+    text = script.read_text(encoding="utf-8")
+    assert f'lib = \\"{COMMIT}\\"' not in text and f'lib = "{COMMIT}"' in text, "the commit is written lower case, once"
+    assert "[projects.reviewed_reads]" in text and text.index("[projects.reviewed_reads]") > text.index("VYD_CONFIG\n"), "recorded by the script, not in the configuration"
+    assert "reviewed_reads" not in text.split("VYD_CONFIG")[1], "the configuration the loader checked holds no review, since it has no code folder yet"
+
+
+@pytest.mark.parametrize("spec, why", [
+    ("reader", "write it as READER:NAME=COMMIT"),
+    (f"reader=lib:{COMMIT}", "write it as READER:NAME=COMMIT"),
+    (f"reader:lib", "write it as READER:NAME=COMMIT"),
+    (f"Reader:lib={COMMIT}", "write it as READER:NAME=COMMIT"),
+    (f"lib:lib={COMMIT}", "never reads itself"),
+    (f"reader:elsewhere={COMMIT}", "is not cloned by this script"),
+    (f"reader:lib={COMMIT[:7]}", "full commit of 40 or 64"),
+    (f"reader:lib={COMMIT[:-1]}", "full commit of 40 or 64"),
+    ("reader:lib=main", "full commit of 40 or 64"),
+    (f"reader:lib={COMMIT}\n", "full commit of 40 or 64"),
+])
+def test_a_review_that_is_not_of_a_whole_commit_of_a_cloned_project_is_refused(world, capsys, person, spec, why):
+    assert why in refused(world, capsys, "--project", f"lib={LIB}", "--reviewed", spec)
+
+
+def test_a_review_of_a_reader_that_is_cloned_or_given_twice_is_refused(world, capsys, person):
+    assert "the session's own checkout" in refused(world, capsys, "--project", f"lib={LIB}", "--project", f"reader={LIB}", "--reviewed", f"reader:lib={COMMIT}")
+    assert "given twice" in refused(world, capsys, "--project", f"lib={LIB}", "--reviewed", f"reader:lib={COMMIT}", "--reviewed", f"reader:lib={COMMIT}")
+
+
+def test_a_review_needs_a_person_at_a_terminal_and_a_dry_run_does_not(world, capsys, monkeypatch):
+    monkeypatch.setattr(cli, "_person", lambda: False)
+    assert "A person must run this command, in a terminal" in refused(world, capsys, "--project", f"lib={LIB}", "--reviewed", f"reader:lib={COMMIT}")
+    code, out, err, script = make(world, capsys, "--dry-run", "--project", f"lib={LIB}", "--reviewed", f"reader:lib={COMMIT}")
+    assert code == 0 and "REVIEW:" in out and not script.exists()
+
+
+@pytest.mark.skipif(not POSIX, reason="runs the script with sh")
+def test_the_script_records_the_review_for_the_checkout_named_by_the_reader_and_otherwise_says_so_and_carries_on(world, capsys, person):
+    _, _, _, script = make(world, capsys, "--project", f"lib={LIB}=~/ref/lib", "--reviewed", f"reader:lib={COMMIT}", "--reviewed", f"other:lib={COMMIT}")
+    checkout, decoy = world / "checkout", world / "decoy"
+    for folder, name in ((checkout, "reader"), (decoy, "reader-but-not")):
+        folder.mkdir()
+        (folder / "vyvid.toml").write_text(f'[project]\nname = "{name}"\n')
+    env = stubbed(world, "uv", "git", "vyd")
+    done = subprocess.run(["sh", str(script)], env=env, cwd=checkout, capture_output=True, text=True)
+    assert done.returncode == 0 and done.stdout == ""
+    config = cf.load(world / "cloud" / ".config" / "vyvid" / "config.toml")
+    assert config.projects["reader"].code == checkout and config.projects["reader"].reviewed_reads == {"lib": COMMIT}
+    assert "other" not in config.projects and "lib" in config.projects
+    log = (world / "log").read_text()
+    assert "FAILED: finding the checkout of other, so its review is not recorded and its reads give knowledge alone. Carrying on." in log
+    assert "FAILED: finding the checkout of reader" not in log
+    (world / "cloud" / ".config" / "vyvid" / "config.toml").unlink()
+    again = subprocess.run(["sh", str(script)], env=env, cwd=decoy, capture_output=True, text=True)
+    assert again.returncode == 0
+    assert "reader" not in cf.load(world / "cloud" / ".config" / "vyvid" / "config.toml").projects, "a folder whose project is named otherwise is not the reader's"
+
+
+@pytest.mark.skipif(not POSIX or not os.sys.platform.startswith("linux"), reason="the cloud is Linux, and its user configuration is found by XDG")
+def test_a_reviewed_read_brings_the_skills_it_names_at_the_reviewed_commit_and_a_commit_that_is_not_the_pin_brings_none(world, capsys, person):
+    upstream = repo(world / "upstream", {
+        "vyvid.toml": b'[project]\nname = "lib"\nvisibility = "public"\nskills = ["code:skills"]\n',
+        "skills/arch/SKILL.md": b"---\nname: arch\ndescription: How the layers fit\n---\n\n# Arch\n"})
+    pin = subprocess.run(["git", "-C", str(upstream), "rev-parse", "HEAD"], env=environment(world), capture_output=True, text=True).stdout.strip()
+    git(upstream, "commit", "-q", "--allow-empty", "-m", "later")
+    later = subprocess.run(["git", "-C", str(upstream), "rev-parse", "HEAD"], env=environment(world), capture_output=True, text=True).stdout.strip()
+    reader = repo(world / "cloud" / "work" / "reader", {"vyvid.toml": (
+        f'[project]\nname = "reader"\nvisibility = "public"\n\n[project.reads.lib]\ncommit = "{pin}"\nskills = ["arch"]\n').encode()})
+    git(reader, "remote", "add", "origin", "https://github.com/example/reader.git")
+    env = stubbed(world, "uv", "vyd")
+    env.update(GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0=f"url.{upstream.as_posix()}.insteadOf", GIT_CONFIG_VALUE_0=LIB)
+    real = environment(world / "cloud", VYVID_CONFIG=None, XDG_CONFIG_HOME=None)
+
+    def status(reviewed: str) -> str:
+        _, _, _, script = make(world, capsys, "--grant", "github.com/example/reader", "--project", f"lib={LIB}", "--reviewed", f"reader:lib={reviewed}")
+        shutil.rmtree(world / "cloud" / "vyvid-projects", ignore_errors=True)
+        (world / "cloud" / ".config" / "vyvid" / "config.toml").unlink(missing_ok=True)
+        assert subprocess.run(["sh", str(script)], env=env, cwd=reader, capture_output=True, text=True).returncode == 0
+        return vyd(real, "reads", "status", cwd=reader).out.decode()
+
+    assert "reviewed at this pin; skills: arch" in status(pin)
+    assert "knowledge alone; skills: arch" in status(later), "a review of another commit is no review of the pin"
