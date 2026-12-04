@@ -200,7 +200,7 @@ The user configuration and a project’s `vyvid.toml` serve different purposes:
 | User configuration | Knowledge-base location, domain remotes, trust, update policies, personal paths, private project bindings |
 | Repository `vyvid.toml` | Portable project configuration, public domains used, register families, work settings, symbol paths, skill composition |
 
-The `[framework]` table in the user configuration holds settings for Vyvid itself. This guide introduces `kb` here, `glue` with recipes, `logs` and `store` with the graph and its logs, `commit_trailers` with domain maintenance, and `doc_share` with source search.
+The `[framework]` table in the user configuration holds settings for Vyvid itself. This guide introduces `kb` here, `glue` with recipes, `logs` and `store` with the graph and its logs, `commit_trailers` with domain maintenance, `doc_share` with source search, and `fetch_reads` with [reads between projects](#213-prepare-the-source-project).
 
 ### Understand text encodings and pipes
 
@@ -565,6 +565,8 @@ It writes the file and prints only its path, its size against the limit, a finge
 
 `--domain` names a domain of your configuration, and the script embeds only the domains you name, never every private domain, so a large one is not sent by accident. A private domain you did not name is left out and the output says so. Each named domain must be in a git repository, and the script carries the files git tracks, each as base64 so every byte arrives as it is. After `=` comes the folder to write it in, which starts with `~/`. Without it the domain's own folder is used when it lies under your home folder, and a folder outside it is refused until you give one. A link that leaves the domain's folder, a file over 256 KB and a name that would leave the folder are refused. `--grant` adds a repository to `trusted_repositories` in the cloud configuration, written as for the key itself. `--project NAME=REMOTE[=~/PATH]` declares a public project that another project [reads](#21-read-another-projects-knowledge), so a session can make the read with nobody at a terminal. Repeat it for several. The script clones the https `REMOTE` to `PATH`, `~/vyvid-projects/NAME` by default, and the configuration gains a `[[projects]]` entry with that `name` and `code` and nothing else, since a read takes its snapshot from the clone configured for the project of that name ([21.3](#213-prepare-the-source-project)). No trust is granted to it. A `vyvid.toml` in the clone is untrusted there, so it gives knowledge alone and runs nothing, and the reader sees it only as the knowledge of a read, whose skills and recipes need a review ([21.7](#217-review-a-read-so-its-skills-and-recipes-count)). The remote must be a public https address, or an ssh address, which is written as the https one of the same repository, with no user, password or query, and the path must lie under `~/`. A name that is a domain the script makes, or a path that overlaps another, is refused. The flag takes no commit, because the reader's `vyvid.toml` holds the pin and a pin that moves should not mean writing the script again. The clone is therefore a full one, so any pinned commit is in it, and a second run of the script fetches into an existing clone instead of failing. A clone that fails is logged as `FAILED: cloning project NAME from REMOTE` and the script carries on, so the session starts and the read is left out with the note that the project is not configured. To trust the reader's own `vyvid.toml` in the same session, add `--grant host/owner/repository` for its repository.
 
+`--project` also writes `fetch_reads = true` into the cloud configuration, because a cloud environment keeps the clone it was set up with while the reader’s pin moves on, and nobody is at a terminal to fetch. A read whose pin the clone lacks then fetches it from `origin` by its hash. It says so when it cannot, and after each failure it waits longer and tries for less time, as [21.3](#213-prepare-the-source-project) describes, so a session with no network pays one limited attempt and not one for every question. The first `vyd context`, which the always-on rule tells an agent to run, is the command that can wait on it, for up to a minute, only once and only when the clone lacks the pin. `vyd-hook`, the reminder hook, reads no configuration and never waits on it.
+
 `--reviewed READER:NAME=COMMIT` records that you have reviewed the read of project `NAME` at that full commit for `READER`, so `READER` may carry the skills and recipes it names from it ([21.7](#217-review-a-read-so-its-skills-and-recipes-count)). **You are the reviewer.** The flag does what `vyd reads review` does on your machine, so it needs you at a terminal, and the output starts the line `REVIEW:` to say so. Read what `NAME` would bring at that commit first, with `vyd reads review` in `READER`, since the script carries no check of it. `NAME` must be cloned by the same script with `--project`, and `READER` is the session's own checkout, so it cannot be one. The commit is the whole 40 or 64 digits and nothing shorter. A review is of one commit, so it lapses when `READER`'s pin moves, and the read then gives knowledge alone until you generate the script again. A record of a review needs a code folder, which the script finds when it runs: the checkout where a cloud session starts setup, or a folder under `/home/user` whose `vyvid.toml` names `READER`. It then appends the record to the cloud configuration. When it finds none it logs `FAILED: finding the checkout of READER` and writes nothing, so the read gives knowledge alone. Pair it with `--grant` for `READER`'s repository, since a `vyvid.toml` the cloud does not trust declares no read, and the output says when there is no grant.
 
 `--run` names a setup script of the project's own, as a path inside its repository, and the script runs it last from the session's checkout, so the whole setup is one paste. The path may hold only letters, digits, `.`, `_`, `-` and `/`, and the script says so in the setup's output when no checkout holds it.
@@ -629,7 +631,7 @@ vyd project set example-service domains lifecycle tools
 vyd project set example-service visibility public
 ```
 
-The keys are `docs`, `code`, `visibility`, `docs_visibility`, `doc_share`, `skill_prefix`, `skill_additions`, `domains`, `contract`, `skills`, `facets`, `register_types`, `vocabulary`, `skill_targets`, `hook_clients` and `remote`. A list key takes several values, and replaces the list. Anything else is refused with a reason. `families` has its own commands, in the next section. `moves`, `extractors` and `recipes` stay hand-edited, since each is a table whose meaning a one-line command would hide. `skills`, `skill_additions`, `hook_clients` and `skill_targets` change what a client loads or runs, so they need a person at a terminal.
+The keys are `docs`, `code`, `visibility`, `docs_visibility`, `doc_share`, `skill_prefix`, `skill_additions`, `domains`, `contract`, `skills`, `facets`, `register_types`, `vocabulary`, `skill_targets`, `hook_clients` and `remote`. A list key takes several values, and replaces the list. Anything else is refused with a reason. The same holds for a hand-written `[[projects]]` entry: a key it does not read, such as `domian` for `domains`, makes the configuration unusable, and the message names the project, the key and the nearest key it does read, so a misspelt key never reads as a project that is not configured. The keys an entry reads are those above, `name`, `match`, `git`, `trust`, `reviewed_reads` and the tables of a `vyvid.toml`. A key that did nothing before, such as a note you kept in an entry, is refused now, so remove it. `families` has its own commands, in the next section. `moves`, `extractors` and `recipes` stay hand-edited, since each is a table whose meaning a one-line command would hide. `skills`, `skill_additions`, `hook_clients` and `skill_targets` change what a client loads or runs, so they need a person at a terminal.
 
 ```bash
 vyd project remove example-service
@@ -3207,11 +3209,28 @@ The reader’s own entries and rules always win. A read comes before the project
 
 ### 21.3 Prepare the source project
 
-Vyvid takes the commit from your own clone of the other project, so that project must be configured with a code folder in **your configuration**. A project that only a repository’s `vyvid.toml` declares is not enough. A pinned commit the clone does not hold is fetched from the clone’s `origin` by its hash, once, so a pin that moved past your clone needs no step of yours. In a cloud session, `vyd cloud script --project` writes this configuration and the clone ([Private domains in a cloud session](#private-domains-in-a-cloud-session)).
+Vyvid takes the commit from your own clone of the other project, so that project must be configured with a code folder in **your configuration**. A project that only a repository’s `vyvid.toml` declares is not enough. In a cloud session, `vyd cloud script --project` writes this configuration and the clone ([Private domains in a cloud session](#private-domains-in-a-cloud-session)).
 
 ```bash
 vyd project add example-library --code ~/work/example-library --visibility public
 ```
+
+**A pin your clone does not hold can be fetched.** A pin moves in the reader’s repository, so your clone can be behind it. Vyvid can then fetch that one commit from the clone’s `origin` by its hash, which adds objects and moves no branch and no file, with prompts for a password off. A read **can reach the network** for this, so the fetch is off unless you turn it on, in `[framework]` of your own configuration:
+
+```toml
+[framework]
+fetch_reads = true
+```
+
+With it off, a missing pin is a note that says so, and `vyd reads fetch <name>` fetches it when you ask, whatever the setting says. `vyd cloud script --project` turns it on for the cloud, where nobody could run the command, and for nothing else. Off is the default because nothing on a developer’s machine reached the network from a question before, and a laptop with no network should not wait on one.
+
+**A failed fetch is remembered, and the next one is held back.** The record is kept per clone in Вивід’s state folder (`fetches.json`), so it outlasts the command. After `n` failures in a row an attempt is allowed `60 / 2ⁿ` seconds, down to one second, and is not made until `60 × 2ⁿ⁻¹` seconds after the last failure, up to one hour. So the first attempt may take a minute, the next waits a minute and may take half of that, then two minutes and 15 seconds, after the sixth failure an attempt gives up after a second, and after the seventh the wait is the hour. Inside the wait nothing is tried and the command carries on at once with a note:
+
+```
+NOTE: reads example-library: commit 0123456789ab is not in ~/work/example-library, and fetching it from origin has failed 3 times in a row, last at 2026-12-04 09:30:12Z: fatal: unable to access 'https://github.com/example/example-library/': Could not resolve host: github.com. The next attempt is not made before 2026-12-04 09:34:12Z. Run vyd reads fetch example-library to try now, fetch it there, or run vyd reads pin
+```
+
+A command says it once on standard error and a question never repeats it, and the read is left out of that run, as for any read that cannot be made. A success clears the record, and so does a different pin or a different `origin` for the clone, since either makes the old failure no evidence about the new attempt. `vyd reads status` prints the same note with the count and the time of the next attempt, and `vyd reads fetch <name>` makes one attempt now, ignoring the wait and allowed the first limit, and records what comes of it. A clone with no `origin` has nothing to fetch from, and says so.
 
 Set `--visibility` to what the project is. The command defaults to private, and a wrong value changes who may read it (see [21.10](#2110-the-public-and-private-rule)). The clone needs `origin/HEAD`, or a `main` or `master` branch, since the pin must be on the default branch, and a `vyvid.toml` at its root that names the project `example-library`. That file says where the library’s families and documents are.
 
@@ -3280,9 +3299,10 @@ The first line compares the pin with the source’s default branch. The second s
 
 | Message | Cause and fix |
 |---|---|
-| `commit … is not in …, and fetching it from origin failed: …` | your clone does not hold the commit, and `git fetch origin <commit>` there failed for the reason given, such as a commit origin does not have or a host the network does not reach. Fetch it by hand, or pin a commit it has |
+| `commit … is not in …. Fetching it from origin is off` | your clone does not hold the commit and `fetch_reads` is not true. Run `vyd reads fetch <name>`, fetch it there, or turn the setting on |
+| `commit … is not in …, and fetching it from origin has failed N times in a row` | the fetch failed for the reason given, and the next attempt is not made before the time given. Run `vyd reads fetch <name>` to try now, or fetch it there, or pin a commit the clone has |
 | `commit … is not in …, and it has no origin to fetch from` | the clone has no remote named `origin`. Run `git fetch` from the remote that has it, or pin a commit the clone has |
-| `commit … was not in …, so it was fetched from origin` | a note, once. The pin was ahead of your clone, so Вивід fetched that commit by name, which adds objects and moves no branch |
+| `commit … was not in …, so it was fetched from origin` | a note, once. The pin was ahead of your clone, and Вивід fetched that commit by its hash |
 | `the project has no configured code folder` | add it with `vyd project add`, as in [21.3](#213-prepare-the-source-project) |
 | `has no vyvid.toml to say where its knowledge is` | the library had no `vyvid.toml` at that commit. Pin a later one |
 | `its vyvid.toml at … names the project …` | the file names another project than the read’s name |

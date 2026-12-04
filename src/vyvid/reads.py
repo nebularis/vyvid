@@ -4,8 +4,10 @@
 The snapshot is ``git archive`` of the pinned commit from the clone the user configured for the read project, extracted
 into the base store under the project's name and the commit, with a record of its tree. It is never a checkout, so the index
 is reproducible, and a different pin is a different folder and so a rebuild. A snapshot whose files no longer match its record
-is extracted again. A pinned commit the clone does not hold is fetched from the clone's ``origin`` by name, once, since a pin moves
-in the reader's repository and the clone may be older than the pin, as it is in a cloud environment that kept its setup.
+is extracted again. A pinned commit the clone does not hold can be fetched from the clone's ``origin`` by its hash, since a pin
+moves in the reader's repository and the clone may be older than the pin, as it is in a cloud environment that kept its setup.
+That reaches the network, so a read does it by itself only where ``[framework] fetch_reads`` is true, and ``vyd reads fetch`` does
+it when a person asks. ``fetch`` holds the memory of failures that keeps a machine with no network from paying for it on every command.
 
 The read scope is built from the snapshot's own ``vyvid.toml`` cut down to knowledge: its families, vocabulary, facets,
 register types and built-in extractors, and the extractors of the reader's domains it names. Its rules, contract, domains, delegates, moves, hooks and command extractors are
@@ -19,11 +21,13 @@ import io
 import os
 import shutil
 import subprocess
+import sys
 import tarfile
 import tempfile
 from dataclasses import replace
 from pathlib import Path
 
+from . import fetch
 from .config import COMMAND_KEYS, Config, Read, Scope, file_project, read_project_file
 
 RECORD = "record"
@@ -51,31 +55,46 @@ def _git(source: Path, *args: str, binary: bool = False):
     return subprocess.run(["git", "-C", str(source), *args], capture_output=True, text=not binary, **({} if binary else {"encoding": "utf-8", "errors": "replace"}))
 
 
-FETCH_SECONDS = 60
-_failed: dict[tuple[str, str], str] = {}  # a fetch that failed in this process, so one command does not try again for each question
+ANNOUNCE = True  # whether a failed fetch is said on standard error, which ``vyd reads`` turns off since it says it in its own output
+_told: set[tuple[str, str]] = set()  # the fetches said so far in this process, so a command says each once and a question never repeats it
 
 
-def fetch_missing(source: Path, commit: str) -> str | None:
-    """Fetch ``commit`` from the clone's ``origin`` into the clone, adding objects and moving no branch. Returns None when it
-    worked, else why it did not. Nothing is asked of a person: a prompt for credentials fails the fetch."""
-    key = (str(source), commit)
-    if key in _failed:
-        return _failed[key]
-    if _git(source, "remote", "get-url", "origin").returncode != 0:
-        return "it has no origin to fetch from"
-    shallow = _git(source, "rev-parse", "--is-shallow-repository").stdout.strip() == "true"
-    env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
-    try:
-        done = subprocess.run(["git", "-C", str(source), "fetch", "--no-tags", "--quiet", *(["--depth=1"] if shallow else []), "origin", commit],
-                              capture_output=True, text=True, encoding="utf-8", errors="replace", env=env, timeout=FETCH_SECONDS)
-    except (subprocess.TimeoutExpired, OSError) as error:
-        _failed[key] = f"the fetch from origin did not finish ({type(error).__name__})"
-        return _failed[key]
-    if done.returncode != 0:
-        last = next((line.strip() for line in reversed(done.stderr.splitlines()) if line.strip()), "git gave no reason")
-        _failed[key] = f"fetching it from origin failed: {last}"
-        return _failed[key]
-    return None
+def _missing(config: Config, read: Read, source: Path) -> tuple[bool, str]:
+    """Try to bring the read's commit into the clone ``source``. Whether it is there now, and the note that says how."""
+    where = f"reads {read.name}: commit {read.commit[:12]} is not in {source}"
+    if not config.fetch_reads:
+        return False, f"{where}. Fetching it from origin is off, so run vyd reads fetch {read.name}, fetch it there, or run vyd reads pin"
+    outcome = fetch.fetch(source, read.commit)
+    if outcome.ok:
+        return True, f"reads {read.name}: commit {read.commit[:12]} was not in {source}, so it was fetched from origin"
+    if not outcome.failures:
+        return False, f"{where}, and {outcome.reason}. Fetch it there, or run vyd reads pin"
+    note = f"{where}, and {outcome.failed()}. Run vyd reads fetch {read.name} to try now, fetch it there, or run vyd reads pin"
+    if ANNOUNCE and (key := (str(source), read.commit)) not in _told:
+        _told.add(key)
+        print(f"NOTE: {note}", file=sys.stderr)
+    return False, note
+
+
+def fetch_command(config: Config, project: Scope, name: str) -> int:
+    """``vyd reads fetch``: a person asks for one attempt now, whatever the wait and the ``fetch_reads`` setting say."""
+    read = project.reads.get(name)
+    source = source_of(config, name)
+    if read is None:
+        print(f"vyd: project {project.name} does not read {name}", file=sys.stderr)
+        return 1
+    if source is None or not source.is_dir():
+        print(f"vyd: {name} has no configured code folder to fetch into", file=sys.stderr)
+        return 1
+    if _git(source, "rev-parse", "--verify", "--quiet", f"{read.commit}^{{tree}}").returncode == 0:
+        print(f"commit {read.commit[:12]} is already in {source}, so nothing was fetched")
+        return 0
+    outcome = fetch.fetch(source, read.commit, force=True)
+    if outcome.ok:
+        print(f"fetched commit {read.commit[:12]} from origin into {source}")
+        return 0
+    print(f"vyd: commit {read.commit[:12]} is not in {source}, and " + (outcome.failed() if outcome.failures else outcome.reason), file=sys.stderr)
+    return 1
 
 
 def source_of(config: Config, name: str) -> Path | None:
@@ -94,12 +113,11 @@ def snapshot(config: Config, read: Read) -> tuple[Path | None, list[str]]:
     notes: list[str] = []
     head = _git(source, "rev-parse", "--verify", "--quiet", f"{read.commit}^{{tree}}")
     if head.returncode != 0 or not head.stdout.strip():
-        why = fetch_missing(source, read.commit)
-        head = _git(source, "rev-parse", "--verify", "--quiet", f"{read.commit}^{{tree}}") if why is None else head
+        got, note = _missing(config, read, source)
+        head = _git(source, "rev-parse", "--verify", "--quiet", f"{read.commit}^{{tree}}") if got else head
         if head.returncode != 0 or not head.stdout.strip():
-            return None, [f"reads {read.name}: commit {read.commit[:12]} is not in {source}" + (f", and {why}" if why else "")
-                          + ". Fetch it there, or run vyd reads pin"]
-        notes.append(f"reads {read.name}: commit {read.commit[:12]} was not in {source}, so it was fetched from origin")
+            return None, [note]
+        notes.append(note)
     wanted = head.stdout.strip()
     if tree.is_dir() and record.is_file():
         if record.read_text(encoding="utf-8").split() == [wanted, fingerprint(tree)]:

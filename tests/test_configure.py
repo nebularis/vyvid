@@ -15,6 +15,7 @@ import pytest
 from test_index_core import Words
 from subprocess_support import FOLDER_LINKS, SYMLINKS, link_to_folder
 from vyvid import ask, cli, configure
+from vyvid import config as cf
 from vyvid import build as builder
 from vyvid.config import load
 from vyvid.resolve import bind_in
@@ -656,3 +657,56 @@ def test_a_register_with_a_header_and_no_rows_is_named_and_nothing_is_written_fo
     assert "technical-debt.md:1" in out and "signs give the type debt" in out
     assert "vyd family add p <PREFIX> --defined docs:technical-debt.md --type debt" in out
     assert conf.read_text(encoding="utf-8") == before
+
+
+# ---- A key a project entry does not read is refused, with the nearest one it does ---------------------------
+
+
+def entry(tmp_path: Path, extra: str) -> str:
+    return f'[[projects]]\nname = "app"\ncode = "{tmp_path.as_posix()}/app"\n{extra}\n'
+
+
+@pytest.mark.parametrize("key, near", [("domian", "domains"), ("skils", "skills"), ("visibilty", "visibility"), ("doc_shares", "doc_share"),
+                                       ("reviewed_read", "reviewed_reads"), ("skill_target", "skill_targets")])
+def test_a_misspelt_key_in_a_project_entry_is_refused_naming_the_entry_the_key_and_the_nearest_known_key(tmp_path, key, near):
+    with pytest.raises(cf.ConfigError) as refused:
+        cf.load(tmp_path / "c.toml", entry(tmp_path, f'{key} = "x"'))
+    assert refused.value.problems == [f"project 'app': unknown key '{key}', did you mean '{near}'?"]
+
+
+def test_a_misspelt_code_key_is_named_and_does_not_read_as_a_project_that_is_not_configured(tmp_path):
+    with pytest.raises(cf.ConfigError) as refused:
+        cf.load(tmp_path / "c.toml", f'[[projects]]\nname = "app"\ncod = "{tmp_path.as_posix()}/app"\n')
+    assert refused.value.problems == ["project 'app': unknown key 'cod', did you mean 'code'?", "project 'app': a project needs a code folder"]
+
+
+def test_a_key_near_to_none_is_refused_without_a_guess_and_every_unknown_key_is_listed(tmp_path):
+    with pytest.raises(cf.ConfigError) as refused:
+        cf.load(tmp_path / "c.toml", entry(tmp_path, 'zzzzqq = 1\nqqqqzz = 2'))
+    assert refused.value.problems == ["project 'app': unknown key 'qqqqzz', which a project entry does not read. Remove it",
+                                      "project 'app': unknown key 'zzzzqq', which a project entry does not read. Remove it"]
+
+
+def test_every_key_a_project_entry_is_written_with_by_a_command_or_a_vyvid_toml_is_still_read(tmp_path):
+    keys = 'visibility = "public"\ndocs_visibility = "private"\nremote = ["git@example.org:o/r.git"]\ntrust = "own"\ndomains = []\nskill_prefix = "a-"\n'
+    config = cf.load(tmp_path / "c.toml", entry(tmp_path, keys + '[projects.match]\nremote = ["example.org/o/r"]\n[projects.git.docs]\ncommit = "manual"\npush = "manual"\n'))
+    assert "app" in config.projects
+    assert cf.ENTRY_KEYS >= cf.PROJECT_KEYS and set(cf.PROJECT_REFUSED) <= cf.ENTRY_KEYS
+
+
+def test_vyd_config_says_it_and_stops_where_every_other_command_does(tmp_path, capsys, monkeypatch):
+    conf = tmp_path / "c.toml"
+    conf.write_text(entry(tmp_path, 'domian = []'), encoding="utf-8")
+    monkeypatch.setenv("VYVID_CONFIG", str(conf))
+    code, out, err = vyd(capsys, "config")
+    assert code == 2 and "project 'app': unknown key 'domian', did you mean 'domains'?" in err
+    code, out, err = vyd(capsys, "context")
+    assert code == 2 and "unknown key 'domian'" in err
+
+
+def test_fetch_reads_is_a_switch_that_is_off_unless_the_user_turns_it_on(tmp_path):
+    assert cf.load(tmp_path / "c.toml", "").fetch_reads is False
+    assert cf.load(tmp_path / "c.toml", "[framework]\nfetch_reads = true\n").fetch_reads is True
+    with pytest.raises(cf.ConfigError) as refused:
+        cf.load(tmp_path / "c.toml", '[framework]\nfetch_reads = "yes"\n')
+    assert refused.value.problems == ["[framework]: fetch_reads must be true or false"]

@@ -28,6 +28,7 @@ person has trusted its bytes (``file_trusted``, ``may_run``).
 from __future__ import annotations
 
 import glob
+import difflib
 import hashlib
 import json
 import os
@@ -66,6 +67,8 @@ PROJECT_REFUSED = ("code", "git", "remote", "trust", "match", "reviewed_reads")
 PROJECT_KEYS = {"name", "visibility", "docs", "contract", "skills", "facets", "register_types", "vocabulary", "families", "delegates",
                 "domains", "uses", "moves", "extractors", "recipes", "specialises", "identifiers", "symbols", "code_index", "doc_share", "work",
                 "skill_values", "skill_additions", "skill_prefix", "skill_targets", "hook_clients", "reads", "catalogue"}
+# What the user's own [[projects]] entry may hold: all a vyvid.toml may, and what only the user may.
+ENTRY_KEYS = PROJECT_KEYS | set(PROJECT_REFUSED) | {"docs_visibility"}
 # What a manifest may not set, since only the user decides where a domain comes from and how it is kept.
 MANIFEST_REFUSED = ("git", "remote", "trust", "commit")
 # What a domain gives an agent: its rules, skills and recipes too (own, or reviewed at its commit), or knowledge alone.
@@ -463,6 +466,7 @@ class Config:
     colour: str | None = None  # whether a pretty table is painted when nothing else says: auto, always or never
     colours: dict[str, str] = field(default_factory=dict)  # a colour spec for a role of a pretty table, in place of the default
     guard: GuardSettings = field(default_factory=GuardSettings)
+    fetch_reads: bool = False  # true means a read fetches a pinned commit its clone lacks from the clone's origin, by itself
 
     def scope(self, name: str) -> Scope | None:
         if name == self.general.name:
@@ -1505,6 +1509,9 @@ def load(path: Path | None = None, text: str | None = None) -> Config:
     for p in raw.get("projects", []):
         name = p.get("name", "")
         where = f"project '{name}'"
+        for key in sorted(set(p) - ENTRY_KEYS):
+            near = difflib.get_close_matches(key, sorted(ENTRY_KEYS), n=1, cutoff=0.6)
+            problems.append(f"{where}: unknown key '{key}'" + (f", did you mean '{near[0]}'?" if near else ", which a project entry does not read. Remove it"))
         if not NAME_RE.match(name) or name in projects or name in domains or name == "general":
             problems.append(f"{where}: a project needs a unique lower-case name, distinct from every domain")
             continue
@@ -1536,8 +1543,13 @@ def load(path: Path | None = None, text: str | None = None) -> Config:
     if not isinstance(logs, bool):
         problems.append("[framework]: logs must be true or false")
         logs = True
+    fetch_reads = framework.get("fetch_reads", False)
+    if not isinstance(fetch_reads, bool):
+        problems.append("[framework]: fetch_reads must be true or false")
+        fetch_reads = False
     config = Config(path if path.exists() else None, kb, general, domains, projects, _embedding(raw.get("embedding", {}), problems),
                     Path(framework["store"]).expanduser() if "store" in framework else None, tuple(trailers), glue, logs, set_aside, entries,
+                    fetch_reads=fetch_reads,
                     trusted_repositories=tuple(granted), doc_share=_share(framework.get("doc_share"), 0.4, "[framework]", problems),
                     guard=_guard(framework.get("guard"), domains, set_aside, problems), table=_table_style(framework.get("table"), problems),
                     colour=_colour_choice(framework.get("colour"), problems), colours=_colours(framework.get("colours"), problems))

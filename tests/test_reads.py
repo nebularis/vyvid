@@ -12,7 +12,7 @@ import pytest
 from test_checkouts import quiet_git  # noqa: F401  an autouse fixture
 from test_index_core import Words
 from test_project_file import commit, configure, put, sh
-from vyvid import ask
+from vyvid import ask, fetch
 from vyvid import build as builder
 from vyvid import config as configuration
 from vyvid.config import ConfigError, load
@@ -209,9 +209,9 @@ def test_context_shows_what_a_project_reads_and_says_what_it_cannot(tmp_path, mo
 # ---- RD-2: the snapshot --------------------------------------------------------------------------
 
 
-def read_of(tmp_path, monkeypatch, up, head, review="", **kw):
+def read_of(tmp_path, monkeypatch, up, head, review="", framework="", **kw):
     down = downstream(tmp_path, head, **kw)
-    text = f'[[projects]]\nname = "up"\ncode = "{up.as_posix()}"\n[[projects]]\nname = "down"\ncode = "{down.as_posix()}"\n'
+    text = framework + f'[[projects]]\nname = "up"\ncode = "{up.as_posix()}"\n[[projects]]\nname = "down"\ncode = "{down.as_posix()}"\n'
     configure(tmp_path, monkeypatch, text + (f'[projects.reviewed_reads]\nup = "{review}"\n' if review else ""))
     config, project = bind_in(load(), down)
     return down, config, project
@@ -254,6 +254,11 @@ def clone_of(tmp_path, origin: Path, *flags: str) -> Path:
     return target
 
 
+def fetching(tmp_path, monkeypatch, clone, pin, on=True):
+    """The read of ``clone`` at ``pin``, with the fetch setting as given."""
+    return read_of(tmp_path, monkeypatch, clone, pin, framework="[framework]\nfetch_reads = true\n" if on else "")
+
+
 @pytest.mark.parametrize("flags", [(), ("--depth=1",)], ids=["full clone", "shallow clone"])
 def test_a_pin_the_clone_is_behind_is_fetched_from_origin_and_the_read_is_made(tmp_path, monkeypatch, flags):
     origin, first = upstream(tmp_path / "origin")
@@ -264,7 +269,7 @@ def test_a_pin_the_clone_is_behind_is_fetched_from_origin_and_the_read_is_made(t
     commit(origin, "and on again")
     wanted = subprocess.run(["git", "-C", str(origin), "rev-parse", "HEAD~1"], capture_output=True, text=True, check=True).stdout.strip()
     assert subprocess.run(["git", "-C", str(clone), "cat-file", "-e", wanted]).returncode != 0, "the clone does not hold the pin yet"
-    _, config, project = read_of(tmp_path, monkeypatch, clone, wanted)
+    _, config, project = fetching(tmp_path, monkeypatch, clone, wanted)
     scope = config.projects["up"]
     assert scope.read_of == "down" and scope.read_commit == wanted
     assert "STD-2" in (scope.code / "docs" / "standards.md").read_text(), "the snapshot is the pinned commit, fetched"
@@ -273,31 +278,63 @@ def test_a_pin_the_clone_is_behind_is_fetched_from_origin_and_the_read_is_made(t
     assert (clone / "docs" / "standards.md").read_text().count("STD-") == 1, "no branch or file of the clone moved"
 
 
-def test_a_pin_origin_cannot_give_is_said_with_why_and_the_read_left_out(tmp_path, monkeypatch):
+def test_without_the_setting_a_pin_the_clone_lacks_is_not_fetched_and_the_note_says_how_to(tmp_path, monkeypatch):
     origin, _ = upstream(tmp_path / "origin")
     clone = clone_of(tmp_path, origin)
-    _, config, project = read_of(tmp_path, monkeypatch, clone, "d" * 40)
+    put(origin, "docs/standards.md", STANDARDS + "| STD-2 | Added. | docs/standards.md |\n")
+    commit(origin, "later")
+    wanted = subprocess.run(["git", "-C", str(origin), "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
+    _, config, project = fetching(tmp_path, monkeypatch, clone, wanted, on=False)
+    assert project.reads == {} and config.projects["up"].read_of is None
+    (note,) = project.read_notes
+    assert "is not in" in note and "Fetching it from origin is off" in note and "vyd reads fetch up" in note
+    assert subprocess.run(["git", "-C", str(clone), "cat-file", "-e", wanted]).returncode != 0, "nothing reached the network"
+    assert not fetch.state_file().exists()
+
+
+def test_a_pin_origin_cannot_give_is_said_with_why_how_often_and_when_next_and_the_read_left_out(tmp_path, monkeypatch, capsys):
+    origin, _ = upstream(tmp_path / "origin")
+    clone = clone_of(tmp_path, origin)
+    _, config, project = fetching(tmp_path, monkeypatch, clone, "d" * 40)
     assert project.reads == {} and config.projects["up"].read_of is None
     (note,) = [n for n in project.read_notes if "is not in" in n]
-    assert "d" * 12 in note and "and fetching it from origin failed:" in note and note.endswith("Fetch it there, or run vyd reads pin")
+    assert "d" * 12 in note and "fetching it from origin has failed 1 time in a row" in note and "The next attempt is not made before" in note
+    assert note.endswith("Run vyd reads fetch up to try now, fetch it there, or run vyd reads pin"), note
+    told = capsys.readouterr().err
+    assert told.count("NOTE: reads up: commit dddddddddddd is not in") == 1, "said once in the command"
+    again = bind_in(load(), tmp_path / "down")[1]
+    assert capsys.readouterr().err == "", "a second question of the same command says nothing more"
+    assert "has failed 1 time in a row" in again.read_notes[0], "the wait held it back, so it is still the first failure"
 
 
 def test_a_pin_in_a_clone_with_no_origin_says_there_is_nothing_to_fetch_from(tmp_path, monkeypatch):
     up, _ = upstream(tmp_path)
-    _, _, project = read_of(tmp_path, monkeypatch, up, "e" * 40)
+    _, _, project = fetching(tmp_path, monkeypatch, up, "e" * 40)
     assert any("and it has no origin to fetch from" in n for n in project.read_notes)
+    assert not fetch.state_file().exists()
 
 
-def test_a_fetch_that_fails_is_tried_once_in_a_process(tmp_path, monkeypatch):
-    from vyvid import reads
-
+def test_reads_fetch_forces_an_attempt_inside_the_wait_and_status_shows_the_failure_and_the_next_attempt(tmp_path, monkeypatch, capsys):
     origin, _ = upstream(tmp_path / "origin")
     clone = clone_of(tmp_path, origin)
-    calls = []
-    real = subprocess.run
-    monkeypatch.setattr(reads.subprocess, "run", lambda cmd, *a, **k: (calls.append(cmd), real(cmd, *a, **k))[1])
-    assert reads.fetch_missing(clone, "f" * 40) is not None and reads.fetch_missing(clone, "f" * 40) is not None
-    assert sum(1 for c in calls if "fetch" in c) == 1
+    down, _, _ = fetching(tmp_path, monkeypatch, clone, "d" * 40)
+    capsys.readouterr()
+    assert run_cli("reads", "status", "--in", str(down)) == 1
+    out = capsys.readouterr()
+    assert "has failed 1 time in a row" in out.out and "The next attempt is not made before" in out.out and out.err == ""
+    assert run_cli("reads", "fetch", "up", "--in", str(down)) == 1
+    assert "has failed 2 times in a row" in capsys.readouterr().err, "the person's attempt ran inside the wait"
+    assert run_cli("reads", "fetch", "other", "--in", str(down)) == 1
+    assert "does not read other" in capsys.readouterr().err
+    put(origin, "docs/standards.md", STANDARDS + "| STD-2 | Added. | docs/standards.md |\n")
+    commit(origin, "later")
+    head = subprocess.run(["git", "-C", str(origin), "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
+    (down / "vyvid.toml").write_text((down / "vyvid.toml").read_text().replace("d" * 40, head))
+    assert run_cli("reads", "fetch", "up", "--in", str(down)) == 0
+    assert f"fetched commit {head[:12]} from origin" in capsys.readouterr().out
+    assert run_cli("reads", "fetch", "up", "--in", str(down)) == 0
+    assert "is already in" in capsys.readouterr().out
+    assert run_cli("reads", "status", "--in", str(down)) == 0
 
 
 def test_the_read_scope_is_cut_to_knowledge(tmp_path, monkeypatch):

@@ -554,3 +554,13 @@ def test_a_reviewed_read_brings_the_skills_it_names_at_the_reviewed_commit_and_a
 
     assert "reviewed at this pin; skills: arch" in status(pin)
     assert "knowledge alone; skills: arch" in status(later), "a review of another commit is no review of the pin"
+
+
+def test_a_cloud_that_clones_a_project_turns_the_fetch_of_a_missing_pin_on_and_one_that_does_not_leaves_it_off(world, capsys):
+    code, out, err, script = make(world, capsys, "--project", f"lib={LIB}")
+    assert code == 0, err
+    text = script.read_text(encoding="utf-8")
+    assert "[framework]\nkb = \"~/vyvid-kb\"\nglue = \"stop\"\nfetch_reads = true\n" in text
+    assert "fetch_reads is on in the cloud configuration" in out and "waits longer and tries for less time" in out
+    _, plain, _, other = make(world, capsys, "--domain", "mine")
+    assert "fetch_reads" not in other.read_text(encoding="utf-8") and "fetch_reads" not in plain

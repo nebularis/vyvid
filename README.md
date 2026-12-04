@@ -872,6 +872,18 @@ Resolves a tag, branch or abbreviated hash in your clone of the source to a full
 - The source must be a project of your configuration with a code folder.
 - The file changed, so its trust lapses, and so does any review of the read.
 
+#### `vyd reads fetch`
+
+```bash
+vyd reads fetch <name> [--in folder]
+```
+
+Fetches the commit a read pins from the `origin` of your clone of the source, by its hash, adding objects and moving no branch. It makes one attempt now, ignoring the wait that earlier failures set and the `fetch_reads` setting, and records what comes of it.
+
+- With `[framework] fetch_reads = true` in your configuration a read does this by itself when the clone lacks the pin. It is off by default, since a question then reaches the network, and `vyd cloud script --project` turns it on in the cloud.
+- A failure is remembered per clone in the state folder. The next attempt waits twice as long, from a minute to an hour, and is allowed half the time, from a minute to a second. Inside the wait nothing is tried, and the note names the count and the time of the next attempt, which `vyd reads status` shows too.
+- A success, a different pin and a different `origin` clear the memory.
+
 #### `vyd reads review`
 
 ```bash
@@ -986,7 +998,7 @@ Writes the setup script for a cloud environment. It installs `vyd` at the runnin
 | `--output` | the file to write, readable by you alone |
 | `--domain` | a private domain to embed, and after `=` where to write it under `~/` in the cloud. Repeat for several |
 | `--grant` | a repository whose `vyvid.toml` the cloud trusts, in `trusted_repositories`. Repeat for several |
-| `--project` | a public project that another project reads, cloned in full from its https remote to `~/vyvid-projects/NAME` or the path after a second `=`, and configured as a project with no trust. Repeat for several |
+| `--project` | a public project that another project reads, cloned in full from its https remote to `~/vyvid-projects/NAME` or the path after a second `=`, and configured as a project with no trust, with `fetch_reads` on in the cloud configuration. Repeat for several |
 | `--reviewed` | you have reviewed the read of `name` at that full commit for `reader`, which may then carry the skills and recipes it names. You are the reviewer, so a person must run it at a terminal. It lapses when the reader's pin moves. Repeat for several |
 | `--run` | a setup script inside the project's repository, run last |
 | `--dry-run` | say what would be written and write nothing |

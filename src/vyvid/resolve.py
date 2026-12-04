@@ -226,6 +226,12 @@ def _bind_in(config: Config, folder: Path) -> tuple[Config, Scope | None]:
     return config, project
 
 
+def declared_in(config: Config, folder: Path) -> tuple[Config, Scope | None]:
+    """The project ``folder`` is bound to, with the reads it declares as the project declares them, none made. For a command that
+    works on a read the snapshot could not be made for, which ``bind_in`` leaves out."""
+    return _bind_in(config, folder)
+
+
 def layers(config: Config, project: Scope | None) -> list[Scope]:
     """General, then every domain the project uses and their ancestors, parents first, then the projects it reads, then the project.
 

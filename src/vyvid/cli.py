@@ -84,7 +84,7 @@ from . import config as configuration
 from .config import ConfigError, command_line, config_path, extractor_runs, load, timeouts
 from .facets import RegisterError
 from .registers import DeclarationError
-from .resolve import Unresolved, bind_in, file_scope, layers, project_file, resolve
+from .resolve import Unresolved, bind_in, declared_in, file_scope, layers, project_file, resolve
 from .work import command as work_command
 
 
@@ -268,6 +268,20 @@ def guard_command(arguments) -> int:
 
 
 def reads_command(arguments) -> int:
+    reads.ANNOUNCE = False  # the output of these commands says what failed
+    try:
+        return _reads_command(arguments)
+    finally:
+        reads.ANNOUNCE = True
+
+
+def _reads_command(arguments) -> int:
+    if arguments.reads_command == "fetch":
+        config, project = declared_in(load(), Path(arguments.folder))
+        if project is None:
+            print("vyd: this folder belongs to no project", file=sys.stderr)
+            return 1
+        return reads.fetch_command(config, project, arguments.name)
     config, project = bind_in(load(), Path(arguments.folder))
     if project is None:
         print("vyd: this folder belongs to no project", file=sys.stderr)
@@ -875,13 +889,16 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("folder", nargs="?", default=".")
     p.add_argument("--ref", help="a git ref, the working tree by default")
     p.add_argument("--json", action="store_true")
-    rd = sub.add_parser("reads", help="the projects a folder's project reads for their knowledge: status, pin and review").add_subparsers(dest="reads_command", required=True)
+    rd = sub.add_parser("reads", help="the projects a folder's project reads for their knowledge: status, pin, fetch and review").add_subparsers(dest="reads_command", required=True)
     rd.add_parser("status", help="each read's pin against its source, its standing and what it may bring").add_argument("--in", dest="folder", default=".")
     p = rd.add_parser("pin", help="pin a read to the full commit a ref names, which must be on the source's default branch")
     p.add_argument("name")
     p.add_argument("ref")
     p.add_argument("--in", dest="folder", default=".")
     p.add_argument("--dry-run", action="store_true")
+    p = rd.add_parser("fetch", help="fetch the commit a read pins from the origin of your clone of its project, now, whatever an earlier failure or the fetch_reads setting says")
+    p.add_argument("name")
+    p.add_argument("--in", dest="folder", default=".")
     p = rd.add_parser("review", help="a person records that they read what a read may bring at its pin, so its skills and recipes count")
     p.add_argument("name")
     p.add_argument("--in", dest="folder", default=".")

@@ -253,7 +253,9 @@ def build(config: cf.Config, named: list[str], grants: list[str], run: str | Non
                      f"Read what {name} would bring at that commit first. It lapses if {reader}'s pin moves, and then the read gives knowledge alone")
         if not grants:
             notes.append(f"{reader}: no --grant, so its vyvid.toml may not be trusted in the cloud, and the read it declares may not be made")
-    framework = {"kb": "~/vyvid-kb", "glue": "stop", **({"trusted_repositories": grants} if grants else {})}
+    framework = {"kb": "~/vyvid-kb", "glue": "stop", **({"fetch_reads": True} if kept else {}), **({"trusted_repositories": grants} if grants else {})}
+    if kept:
+        notes.append("fetch_reads is on in the cloud configuration, so a read whose pin the clone lacks fetches it from origin, and after a failure waits longer and tries for less time")
     blocks = [_block("framework", framework, array=False)]
     blocks += [_block("domains", {"name": n, "path": place, "trust": "own", "visibility": "private",
                                   **({"always_rules": f"self:{ALWAYS}/{n}.md"} if n in always else {})}) for n, (place, _) in embedded.items()]
