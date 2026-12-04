@@ -331,28 +331,33 @@ The recipes of the folder's stack, each with its scope and when to use it. Check
 
 - A recipe in a narrower scope replaces one of the same name in a wider scope, so the list shows which one runs.
 
-#### `vyd recipe add`
+#### `vyd recipe add` and `vyd recipe remove`
 
 ```bash
-vyd recipe add <name> --domain <domain> --description "<when to use it>" [--budget <tokens>] [--kind <kind>] [--dry-run]
-vyd recipe add <name> --domain <domain> --description "<when>" --step "find words={question} kind=standard limit=6" --step "take n=4"
+vyd recipe add <name> (--domain <domain> | --project <project> [--file]) --description "<when to use it>" [--budget <tokens>] [--kind <kind>] [--dry-run]
+vyd recipe add <name> --project <project> --description "<when>" --step "find words={question} kind=standard limit=6" --step "take n=4"
+vyd recipe add <name> --project <project> --description "<when>" --step 'glue command="make docs" seconds=60' --step "find words={question}"
+vyd recipe remove <name> (--domain <domain> | --project <project> [--file]) [--dry-run]
 ```
 
-Adds a recipe to the `domain.toml` of a configured domain, checks the manifest as the loader will read it, and writes it whole or not at all. Comments and the rest of the file stay as they were.
+`add` puts a recipe in the `domain.toml` of a configured domain, in the project's entry of your configuration (`[[projects.recipes]]`), or with `--file` in the `vyvid.toml` of the repository you are in (`[[project.recipes]]`). The result is checked as the loader will read it and written whole or not at all. Comments and the rest of the file stay as they were. `remove` takes one recipe out, with any tables under it, and nothing else.
 
 | Option | Meaning |
 |---|---|
 | `--domain` | the configured domain whose manifest gets the recipe |
+| `--project` | the project whose recipes get it. With `--file` it is the project of the `vyvid.toml` here |
 | `--description` | when to use it, which `vyd recipe list` shows |
 | `--budget` | its size in tokens, 1000 unless given |
-| `--step` | one step, its name and then each `key=value`. A list is its items between commas. Repeat in order |
+| `--step` | one step, its name and then each `key=value`. A list is its items between commas, and `command` is split as a shell would. Repeat in order |
 | `--kind` | with no `--step`, the kind the default `find` is limited to |
 | `--dry-run` | print the change and write nothing |
 
 - With no `--step` the recipe finds over `{question}`, then takes four.
-- A glue step is refused, since a domain's recipe runs no code. A project's recipes are written by hand.
-- A name another configured domain declares is reported, since the later declaration replaces the earlier.
-- It refuses a name the manifest has, and a manifest that writes its recipes inline, which it does not extend.
+- A domain's recipe may have no glue step, since a cloned domain runs no code. A project's may, and a person must add it, in a terminal, since vyd will run the command in the project's checkout. `--dry-run` shows it without that.
+- A name another configured domain declares is reported. For a domain's recipe the later declaration replaces the earlier. For a project's recipe, the project's replaces the domain's.
+- A name the entry already has is refused, as is an entry that writes its recipes inline, which these commands do not edit.
+- A `vyvid.toml` that changes loses its recorded trust, so `vyd trust` is run again in that repository before its glue runs.
+- `remove` says where a skill still tells an agent to run the removed recipe, and where a domain declares a recipe you named for a project.
 
 #### `vyd recipe run`
 
@@ -823,7 +828,7 @@ Sets a plain key of a project. A list key takes several values and replaces the 
 
 - The keys are `docs`, `code`, `visibility`, `docs_visibility`, `doc_share`, `skill_prefix`, `skill_additions`, `domains`, `contract`, `skills`, `facets`, `register_types`, `vocabulary`, `skill_targets`, `hook_clients` and `remote`.
 - `skills`, `skill_additions`, `hook_clients` and `skill_targets` change what a client loads or runs, so they need a person at a terminal.
-- `moves`, `extractors` and `recipes` are tables, edited by hand. `families` has its own commands.
+- `moves` and `extractors` are tables, edited by hand. `families` has its own commands, and `recipes` has `vyd recipe add` and `vyd recipe remove`.
 
 #### `vyd project remove`
 

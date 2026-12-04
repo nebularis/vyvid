@@ -631,7 +631,7 @@ vyd project set example-service domains lifecycle tools
 vyd project set example-service visibility public
 ```
 
-The keys are `docs`, `code`, `visibility`, `docs_visibility`, `doc_share`, `skill_prefix`, `skill_additions`, `domains`, `contract`, `skills`, `facets`, `register_types`, `vocabulary`, `skill_targets`, `hook_clients` and `remote`. A list key takes several values, and replaces the list. Anything else is refused with a reason. The same holds for a hand-written `[[projects]]` entry: a key it does not read, such as `domian` for `domains`, makes the configuration unusable, and the message names the project, the key and the nearest key it does read, so a misspelt key never reads as a project that is not configured. The keys an entry reads are those above, `name`, `match`, `git`, `trust`, `reviewed_reads` and the tables of a `vyvid.toml`. A key that did nothing before, such as a note you kept in an entry, is refused now, so remove it. `families` has its own commands, in the next section. `moves`, `extractors` and `recipes` stay hand-edited, since each is a table whose meaning a one-line command would hide. `skills`, `skill_additions`, `hook_clients` and `skill_targets` change what a client loads or runs, so they need a person at a terminal.
+The keys are `docs`, `code`, `visibility`, `docs_visibility`, `doc_share`, `skill_prefix`, `skill_additions`, `domains`, `contract`, `skills`, `facets`, `register_types`, `vocabulary`, `skill_targets`, `hook_clients` and `remote`. A list key takes several values, and replaces the list. Anything else is refused with a reason. The same holds for a hand-written `[[projects]]` entry: a key it does not read, such as `domian` for `domains`, makes the configuration unusable, and the message names the project, the key and the nearest key it does read, so a misspelt key never reads as a project that is not configured. The keys an entry reads are those above, `name`, `match`, `git`, `trust`, `reviewed_reads` and the tables of a `vyvid.toml`. A key that did nothing before, such as a note you kept in an entry, is refused now, so remove it. `families` has its own commands, in the next section, and `recipes` has `vyd recipe add --project` and `vyd recipe remove`. `moves` and `extractors` stay hand-edited, since each is a table whose meaning a one-line command would hide. `skills`, `skill_additions`, `hook_clients` and `skill_targets` change what a client loads or runs, so they need a person at a terminal.
 
 ```bash
 vyd project remove example-service
@@ -1256,7 +1256,7 @@ It currently has no register. Its use is described in the next section.
 
 ### Avoid recipe-name surprises
 
-The tools, Python, and Haskell domains each declare a recipe named `how-do-i`.
+The tools, Python, and Haskell domains each declared a recipe named `how-do-i`, and a recipe name declared twice replaces the earlier. A domain made with `vyd domain new` is named for itself, as in `how-to-in-api-design`, and those three keep their old name until they move to it.
 
 Recipes are selected by name across the active stack, and a later declaration replaces an earlier one with the same name, so they do not all run together.
 
@@ -1266,7 +1266,7 @@ Check the effective recipe:
 vyd recipe list
 ```
 
-For a project using several such domains, define clearly named project recipes such as `python-symbol-brief` or `compiler-index-brief` rather than assuming `how-do-i` means the same thing everywhere.
+For a project using several such domains, define clearly named project recipes such as `python-symbol-brief` or `compiler-index-brief` rather than assuming `how-do-i` means the same thing everywhere. `vyd recipe add python-symbol-brief --project <project> --description "..."` writes one to your configuration, or to the `vyvid.toml` with `--file`.
 
 ---
 
@@ -2176,7 +2176,7 @@ steps = [
 
 A parent must be configured on the machine. Declaring `parents` does not download or configure it.
 
-The scaffold wrote a family named after the register type, `STANDARD` here, and a recipe called `how-to-in-api-design`, named for the domain, since `how-do-i` is declared by the tools, Python and Haskell domains and a recipe name declared twice replaces the earlier. `--recipe <name>` chooses another name, which the manifest and the skill both carry. A name another configured domain declares is reported when the domain is written. `vyd recipe add <name> --domain api-design --description "..."` adds a further recipe to the manifest.
+The scaffold wrote a family named after the register type, `STANDARD` here, and a recipe called `how-to-in-api-design`, named for the domain, since `how-do-i` is declared by the tools, Python and Haskell domains and a recipe name declared twice replaces the earlier. `--recipe <name>` chooses another name, which the manifest and the skill both carry. A name another configured domain declares is reported when the domain is written. `vyd recipe add <name> --domain api-design --description "..."` adds a further recipe to the manifest, and `--project <name>` puts one in a project instead, with a glue step if a person at a terminal adds it. `vyd recipe remove` takes one out again.
 
 Manifest paths must remain inside the domain. A manifest cannot grant itself trust or set its remote or Git update policy, because those belong in the user configuration.
 

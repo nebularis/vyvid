@@ -41,7 +41,7 @@ SCALARS = {"docs": "path", "code": "path", "skill_additions": "path", "visibilit
            "skill_prefix": "text", "doc_share": "number"}
 LISTS = {"domains": "name", "contract": "path", "skills": "path", "facets": "path", "register_types": "path", "vocabulary": "path",
          "skill_targets": "folder", "hook_clients": "client", "remote": "remote"}
-ELSEWHERE = {"families": "vyd family add and vyd family remove", "moves": "hand-editing", "extractors": "hand-editing", "recipes": "hand-editing"}
+ELSEWHERE = {"families": "vyd family add and vyd family remove", "moves": "hand-editing", "extractors": "hand-editing", "recipes": "vyd recipe add and vyd recipe remove"}
 # Keys whose change reaches what a client loads or runs, so a person at a terminal makes it.
 GATED = ("skills", "skill_additions", "hook_clients", "skill_targets")
 FILE_PATHS = ("docs", "contract", "skills", "facets", "register_types", "vocabulary", "skill_additions")
@@ -1033,7 +1033,7 @@ def project_scan(name: str, apply: bool, file: bool, dry_run: bool, person: Call
 
 # -- recipes ----------------------------------------------------------------------------------------------
 
-LIST_KEYS = ("edges", "ids", "command", "env", "code")
+LIST_KEYS = ("edges", "ids", "env", "code")
 NUMBER_KEYS = ("limit", "n", "seconds")
 
 
@@ -1053,7 +1053,12 @@ def parse_step(text: str) -> dict:
             raise Refusal(f"step '{text}': '{word}' is not key=value")
         if key in step:
             raise Refusal(f"step '{text}': '{key}' is given twice")
-        if key in LIST_KEYS:
+        if key == "command":
+            try:
+                step[key] = shlex.split(value)
+            except ValueError as error:
+                raise Refusal(f"step '{text}': command does not parse ({error})")
+        elif key in LIST_KEYS:
             step[key] = value.split(",")
         elif key in NUMBER_KEYS:
             try:
@@ -1069,44 +1074,140 @@ def parse_step(text: str) -> dict:
     return step
 
 
-def recipe_block(name: str, description: str, budget: int | None, steps: list[dict]) -> list[str]:
-    """A recipe as its manifest text, the steps one to a line."""
-    return ["[[recipes]]", f"name = {_rhs(name)}", f"description = {_rhs(description)}", *([f"budget = {budget}"] if budget is not None else []),
+def recipe_block(header: str, name: str, description: str, budget: int | None, steps: list[dict]) -> list[str]:
+    """A recipe as the text of its ``[[header]]`` table, the steps one to a line."""
+    return [f"[[{header}]]", f"name = {_rhs(name)}", f"description = {_rhs(description)}", *([f"budget = {budget}"] if budget is not None else []),
             "steps = [", *(f"  {_rhs(step)}," for step in steps), "]"]
 
 
-def recipe_add(domain: str, name: str, description: str, budget: int | None, steps: list[str], kind: str | None, dry_run: bool,
-               person: Callable[[], bool]) -> int:
-    """Add a recipe to the domain.toml of a configured domain. With no step, it is a find over ``{question}``, then a take of four."""
-    from .newdomain import clashes
+@dataclass
+class Home:
+    """Where recipes are declared: a domain's domain.toml, a project's entry in the user's configuration, or its vyvid.toml."""
 
-    try:
-        config = _user_config()
+    tg: Target
+    header: str  # the array of tables the recipes are
+    label: str
+    entry: Callable[[list[str], dict], Entry | None]  # the project's table, None for a manifest, whose recipes are at its top
+    holder: Callable[[dict], dict]  # the table of the data that holds ``recipes``
+    scope: Scope
+
+
+def _home(config: Config, domain: str | None, project: str | None, file: bool) -> Home:
+    if (domain is None) == (project is None):
+        raise Refusal("name where the recipe is declared with --domain <domain> or --project <project>, and only one of them")
+    if domain is not None:
+        if file:
+            raise Refusal("--file goes with --project, since a domain keeps its recipes in its own domain.toml")
         if domain not in config.domains:
             raise Refusal(f"domain {domain!r} is not configured. The configured domains are {', '.join(sorted(config.domains)) or 'none'}")
         folder = config.domains[domain].path
         if folder is None or not (folder / "domain.toml").is_file():
-            raise Refusal(f"domain '{domain}' has no domain.toml to add a recipe to" + (". vyd domain new writes one" if folder else ", and no folder here"))
+            raise Refusal(f"domain '{domain}' has no domain.toml for a recipe" + (". vyd domain new writes one" if folder else ", and no folder here"))
+        return Home(Target(folder / "domain.toml", False, manifest=domain), "recipes", f"domain '{domain}'", lambda lines, data: None, lambda d: d, config.domains[domain])
+    tg = target(file)
+    scope = _project_scope(config, tg, project)
+    if file:
+        return Home(tg, "project.recipes", f"the project in {tg.path}", lambda lines, data: _find(lines, data, "project", None, array=False),
+                    lambda d: d["project"], scope)
+    return Home(tg, "projects.recipes", f"project '{project}'", lambda lines, data: _find(lines, data, "projects", project),
+                lambda d: next(p for p in d["projects"] if p.get("name") == project), scope)
+
+
+def _recipe_tables(lines: list[str], data: dict, home: Home) -> list[tuple[int, int]]:
+    """The line span of each recipe's table, with the tables under it, in the order the loader reads them. Refused where
+    the recipes are written another way, as an inline array, which this command does not edit."""
+    entry = home.entry(lines, data)
+    pool = entry.subs if entry else _sections(lines)
+    path = (*(entry.head.path if entry else ()), "recipes")
+    spans = []
+    for number, section in enumerate(pool):
+        if section.path == path and section.array:
+            end = section.end
+            for later in pool[number + 1:]:
+                if later.path[:len(path)] != path or (later.array and later.path == path):
+                    break
+                end = later.end
+            spans.append((section.start, end))
+    declared = home.holder(data).get("recipes", [])
+    if len(spans) != len(declared):
+        raise Refusal(f"{home.tg.path} writes the recipes of {home.label} in a form this command does not edit, which is not one [[{home.header}]] table each. Edit them by hand")
+    return spans
+
+
+def _twin_note(name: str, home: Home, config: Config) -> str | None:
+    """A note where the recipe's name is one a domain declares as well. A project's recipe is the narrower, so it wins there."""
+    if home.tg.manifest:
+        from .newdomain import clashes
+
+        others = clashes(name, home.tg.manifest)
+        return f"NOTE: the recipe '{name}' is also declared by {', '.join(others)}, and a recipe declared twice replaces the earlier. Choose another name" if others else None
+    used = [d for d in home.scope.domains if d in config.domains and any(r.name == name for r in config.domains[d].recipes)]
+    return (f"NOTE: domain {', '.join(used)} declares a recipe '{name}' as well. In this project this one replaces it, as the narrower scope" if used else None)
+
+
+def recipe_add(domain: str | None, project: str | None, file: bool, name: str, description: str, budget: int | None, steps: list[str],
+               kind: str | None, dry_run: bool, person: Callable[[], bool]) -> int:
+    """Add a recipe to a domain's domain.toml, or to a project's entry or vyvid.toml. With no step, it is a find over ``{question}``,
+    then a take of four. Only a project's recipe may have a glue step, which a person must be present to add."""
+    try:
+        config = _user_config()
+        home = _home(config, domain, project, file)
         if steps and kind:
             raise Refusal("--kind makes the default steps, so give it or --step, not both")
         parsed = [parse_step(s) for s in steps] or [{"step": "find", "words": "{question}", **({"kind": kind} if kind else {}), "limit": 6}, {"step": "take", "n": 4}]
-        tg = Target(folder / "domain.toml", False, manifest=domain)
+        recipe = {"name": name, "description": description, **({"budget": budget} if budget is not None else {}), "steps": parsed}
+        glue = [s for s in parsed if s["step"] == "glue"]
 
         def edit(lines: list[str], data: dict):
-            if any(r.get("name") == name for r in data.get("recipes", []) if isinstance(r, dict)):
-                raise Refusal(f"domain '{domain}' declares the recipe '{name}' already. Edit it in {tg.path}")
-            if "recipes" in data and not any(line.strip() == "[[recipes]]" for line in lines):
-                raise Refusal(f"{tg.path} writes its recipes in a form this command does not extend. Add the recipe by hand")
-            block = recipe_block(name, description, budget, parsed)
+            if any(r.get("name") == name for r in home.holder(data).get("recipes", []) if isinstance(r, dict)):
+                raise Refusal(f"{home.label} declares the recipe '{name}' already. Edit it in {home.tg.path}, or remove it first")
+            _recipe_tables(lines, data, home)
+            block = recipe_block(home.header, name, description, budget, parsed)
 
             def change(d: dict) -> None:
-                d.setdefault("recipes", []).append({"name": name, "description": description, **({"budget": budget} if budget is not None else {}), "steps": parsed})
+                home.holder(d).setdefault("recipes", []).append(copy.deepcopy(recipe))
 
-            return _append(lines, block), change
+            if (entry := home.entry(lines, data)) is None:
+                return _append(lines, block), change
+            at = _content_end(lines, entry.head.start, entry.end)
+            tail = lines[at:]
+            return [*lines[:at], "", *block, *([""] if tail and tail[0].strip() else []), *tail], change
 
-        plan = Plan(edit)
-        if others := clashes(name, domain):
-            plan.notes.append(f"NOTE: the recipe '{name}' is also declared by {', '.join(others)}, and a recipe declared twice replaces the earlier. Choose another name")
-        return run(tg, plan, dry_run, person)
+        plan = Plan(edit, project=project, gate="a glue step is a command that vyd runs in the project's checkout" if glue and not home.tg.manifest else "")
+        if note := _twin_note(name, home, config):
+            plan.notes.append(note)
+        return run(home.tg, plan, dry_run, person)
+    except Refusal as refusal:
+        return _fail(refusal.problems)
+
+
+def recipe_remove(domain: str | None, project: str | None, file: bool, name: str, dry_run: bool, person: Callable[[], bool]) -> int:
+    """Remove a recipe from the domain or the project that declares it, and the tables under it. Nothing else is touched."""
+    try:
+        config = _user_config()
+        home = _home(config, domain, project, file)
+
+        def edit(lines: list[str], data: dict):
+            declared = [r.get("name") for r in home.holder(data).get("recipes", []) if isinstance(r, dict)]
+            if name not in declared:
+                elsewhere = [d for d in home.scope.domains if d in config.domains and any(r.name == name for r in config.domains[d].recipes)] if project else []
+                raise Refusal(f"{home.label} declares no recipe '{name}'" + (f", only {', '.join(declared)}" if declared else "")
+                              + (f". Domain {', '.join(elsewhere)} declares it, so remove it there with --domain" if elsewhere else ""))
+            start, end = _recipe_tables(lines, data, home)[declared.index(name)]
+
+            def change(d: dict) -> None:
+                held = home.holder(d)
+                held["recipes"].pop(declared.index(name))
+                if not held["recipes"]:
+                    del held["recipes"]
+
+            return _cut(lines, start, end), change
+
+        plan = Plan(edit, project=project)
+        if home.tg.manifest and (folder := home.scope.path) is not None:
+            used = sorted(p.relative_to(folder).as_posix() for p in folder.rglob("*.md") if f"recipe run {name} " in p.read_text(encoding="utf-8", errors="replace"))
+            if used:
+                plan.notes.append(f"{', '.join(used)} still tells an agent to run the recipe '{name}'. Edit it, as the recipe is gone")
+        return run(home.tg, plan, dry_run, person)
     except Refusal as refusal:
         return _fail(refusal.problems)

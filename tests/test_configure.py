@@ -381,7 +381,7 @@ def test_project_set_writes_scalars_and_lists_and_refuses_what_has_its_own_comma
     assert ok(capsys, "project", "set", "b", "contract", "docs:one.md", "docs:two.md") and len(load().projects["b"].rules) == 2
     assert ok(capsys, "project", "set", "b", "remote", "git@github.com:X/Y.git") and load().projects["b"].remotes == ["github.com/x/y"]
     assert vyd(capsys, "project", "set", "b", "visibility", "secret")[0] == 1
-    for key, where in (("families", "vyd family add"), ("moves", "hand-editing"), ("extractors", "hand-editing"), ("recipes", "hand-editing")):
+    for key, where in (("families", "vyd family add"), ("moves", "hand-editing"), ("extractors", "hand-editing"), ("recipes", "vyd recipe add")):
         code, out, err = vyd(capsys, "project", "set", "a", key, "x")
         assert code == 1 and where in err
     code, out, err = vyd(capsys, "project", "set", "a", "banana", "x")
@@ -798,3 +798,127 @@ def test_recipe_add_reports_a_name_another_domain_declares(tmp_path, conf, capsy
     ok(capsys, "recipe", "add", "brief", "--domain", "first", "--description", "d")
     code, out, err = vyd(capsys, "recipe", "add", "brief", "--domain", "second", "--description", "d")
     assert code == 0 and "NOTE: the recipe 'brief' is also declared by first" in out and len(recipes_of(second)) == 1
+
+
+# ---- recipe add and remove for a project, and recipe remove for a domain ----------------------------------
+
+
+def projects_of(conf: Path) -> dict[str, dict]:
+    return {p["name"]: p for p in tomllib.loads(conf.read_text(encoding="utf-8")).get("projects", [])}
+
+
+def test_recipe_add_to_a_project_goes_after_that_entrys_tables_and_leaves_the_rest_alone(tmp_path, conf, capsys):
+    before = layout(tmp_path, conf)
+    ok(capsys, "recipe", "add", "a-brief", "--project", "a", "--description", "When working on a", "--kind", "standard")
+    ok(capsys, "recipe", "add", "b-brief", "--project", "b", "--description", "When working on b", "--budget", "900", "--step", "find words={question} limit=3")
+    ok(capsys, "recipe", "add", "a-more", "--project", "a", "--description", "More of a", "--step", "include ids=STD-1,STD-2")
+    text = conf.read_text(encoding="utf-8")
+    assert [r["name"] for r in projects_of(conf)["a"]["recipes"]] == ["a-brief", "a-more"] and projects_of(conf)["b"]["recipes"][0]["budget"] == 900
+    assert text.index("[[projects.recipes]]") > text.index('visibility = "public"') and text.index('name = "a-more"') < text.index("[[domains]]")
+    assert "# keep me" in text and "# the second project" in text and text.startswith("# my configuration")
+    config = load()
+    assert [r.name for r in config.projects["a"].recipes] == ["a-brief", "a-more"] and config.projects["b"].recipes[0].budget == 900
+    assert [r["steps"] for r in projects_of(conf)["a"]["recipes"]][1] == [{"step": "include", "ids": ["STD-1", "STD-2"]}]
+    removed = text
+    for name, project in (("a-brief", "a"), ("a-more", "a"), ("b-brief", "b")):
+        ok(capsys, "recipe", "remove", name, "--project", project)
+    assert conf.read_text(encoding="utf-8") == before.rstrip("\n") + "\n" or tomllib.loads(conf.read_text(encoding="utf-8")) == tomllib.loads(before)
+    assert removed != conf.read_text(encoding="utf-8") and "recipes" not in conf.read_text(encoding="utf-8")
+
+
+def test_recipe_add_to_a_project_refuses_what_is_wrong_and_writes_nothing(tmp_path, conf, capsys):
+    before = layout(tmp_path, conf)
+    for argv, message in (
+        (["r", "--description", "d"], "name where the recipe is declared"),
+        (["r", "--project", "a", "--domain", "d", "--description", "d"], "only one of them"),
+        (["r", "--project", "ghost", "--description", "d"], "is not in"),
+        (["r", "--domain", "d", "--file", "--description", "d"], "--file goes with --project"),
+        (["r", "--project", "a", "--description", "d", "--step", "find"], "needs 'words'"),
+        (["R", "--project", "a", "--description", "d"], "a recipe needs a unique lower-case name"),
+        (["r", "--project", "a", "--description", "d", "--step", "glue command='unclosed"], "does not parse"),
+    ):
+        code, out, err = vyd(capsys, "recipe", "add", *argv)
+        assert code != 0 and message in out + err, (argv, out, err)
+    assert conf.read_text(encoding="utf-8") == before
+
+
+def test_recipe_add_refuses_a_duplicate_and_a_project_whose_recipes_are_written_inline(tmp_path, conf, capsys):
+    layout(tmp_path, conf)
+    ok(capsys, "recipe", "add", "r", "--project", "a", "--description", "d")
+    code, out, err = vyd(capsys, "recipe", "add", "r", "--project", "a", "--description", "again")
+    assert code != 0 and "declares the recipe 'r' already" in err
+    inline = layout(tmp_path, conf).replace('visibility = "public"\n', 'visibility = "public"\nrecipes = [{ name = "z", description = "d", steps = [{ step = "take", n = 1 }] }]\n', 1)
+    conf.write_text(inline, encoding="utf-8")
+    code, out, err = vyd(capsys, "recipe", "add", "q", "--project", "a", "--description", "d")
+    assert code != 0 and "by hand" in err and conf.read_text(encoding="utf-8") == inline
+
+
+def test_a_project_recipe_may_have_glue_which_only_a_person_adds(tmp_path, conf, capsys, monkeypatch):
+    before = layout(tmp_path, conf)
+    argv = ("recipe", "add", "build-docs", "--project", "a", "--description", "Rebuild the docs first", "--step", 'glue command="make docs" seconds=30 env=HOME',
+            "--step", "find words={question}")
+    code, out, err = vyd(capsys, *argv)
+    assert code == 1 and "A person must run" in err and conf.read_text(encoding="utf-8") == before
+    code, out, err = vyd(capsys, *argv, "--dry-run")
+    assert code == 0 and '"make", "docs"' in out and "a person must run it for real" in out and conf.read_text(encoding="utf-8") == before
+    person(monkeypatch)
+    ok(capsys, *argv)
+    assert projects_of(conf)["a"]["recipes"][0]["steps"][0] == {"step": "glue", "command": ["make", "docs"], "seconds": 30, "env": ["HOME"]}
+    assert load().projects["a"].recipes[0].steps[0]["command"] == ["make", "docs"]
+    code, out, err = vyd(capsys, "recipe", "add", "x", "--domain", "d", "--description", "d", "--step", "glue command=make")
+    assert code != 0 and ("a cloned domain runs no code" in out + err or "no domain.toml" in out + err)
+
+
+def test_a_project_recipe_replacing_a_domains_says_so(tmp_path, conf, capsys):
+    layout(tmp_path, conf)
+    folder = tmp_path / "kb" / "domains" / "d"
+    folder.mkdir(parents=True)
+    (folder / "domain.toml").write_text('name = "d"\ndescription = "x"\n[[recipes]]\nname = "brief"\ndescription = "d"\nsteps = [{ step = "take", n = 1 }]\n', encoding="utf-8")
+    code, out, err = vyd(capsys, "recipe", "add", "brief", "--project", "b", "--description", "d")
+    assert code == 0 and "domain d declares a recipe 'brief' as well" in out and "replaces it" in out
+    code, out, err = vyd(capsys, "recipe", "add", "brief", "--project", "a", "--description", "d")
+    assert code == 0 and "replaces it" not in out
+
+
+def test_recipe_add_and_remove_in_a_vyvid_toml_say_trust_lapses(tmp_path, conf, capsys, monkeypatch):
+    root = checkout(tmp_path, "repo")
+    monkeypatch.chdir(root)
+    ok(capsys, "project", "add", "repo", "--file", "--visibility", "public")
+    code, out, err = vyd(capsys, "recipe", "add", "repo-brief", "--project", "repo", "--file", "--description", "When in repo")
+    assert code == 0 and "vyd trust" in out
+    code, out, err = vyd(capsys, "recipe", "add", "repo-more", "--project", "repo", "--file", "--description", "More", "--kind", "standard")
+    assert code == 0
+    table = tomllib.loads((root / "vyvid.toml").read_text(encoding="utf-8"))["project"]
+    assert [r["name"] for r in table["recipes"]] == ["repo-brief", "repo-more"] and "[[project.recipes]]" in (root / "vyvid.toml").read_text(encoding="utf-8")
+    code, out, err = vyd(capsys, "recipe", "add", "x", "--project", "other", "--file", "--description", "d")
+    assert code != 0 and "declares the project 'repo'" in err
+    ok(capsys, "recipe", "remove", "repo-brief", "--project", "repo", "--file")
+    ok(capsys, "recipe", "remove", "repo-more", "--project", "repo", "--file")
+    assert "recipes" not in (root / "vyvid.toml").read_text(encoding="utf-8")
+
+
+def test_recipe_remove_takes_one_recipe_with_the_tables_under_it_and_names_what_is_there(tmp_path, conf, capsys):
+    text = ('# SPDX\nname = "api"\ndescription = "x"\n\n# the first\n[[recipes]]\nname = "one"\ndescription = "d"\n\n[[recipes.steps]]\nstep = "take"\nn = 1\n\n'
+            '# the second\n[[recipes]]\nname = "two"\ndescription = "d"\nsteps = [{ step = "take", n = 2 }]\n\n[families]\nSTD = { defined = "standards.md", type = "standard" }\n')
+    folder = manifest_domain(tmp_path, conf, "api", text)
+    (folder / "skills").mkdir()
+    (folder / "skills" / "SKILL.md").write_text('Run `vyd recipe run one "<question>"` first.\n', encoding="utf-8")
+    code, out, err = vyd(capsys, "recipe", "remove", "three", "--domain", "api")
+    assert code != 0 and "declares no recipe 'three', only one, two" in err
+    code, out, err = vyd(capsys, "recipe", "remove", "one", "--domain", "api", "--dry-run")
+    assert code == 0 and "dry run" in out and (folder / "domain.toml").read_text(encoding="utf-8") == text
+    code, out, err = vyd(capsys, "recipe", "remove", "one", "--domain", "api")
+    after = (folder / "domain.toml").read_text(encoding="utf-8")
+    assert code == 0 and [r["name"] for r in recipes_of(folder)] == ["two"] and "# the second" in after and "# the first" not in after
+    assert "[families]" in after and "STD =" in after and "skills/SKILL.md still tells an agent to run the recipe 'one'" in out
+    ok(capsys, "recipe", "remove", "two", "--domain", "api")
+    assert "recipes" not in (folder / "domain.toml").read_text(encoding="utf-8") and "[families]" in (folder / "domain.toml").read_text(encoding="utf-8")
+
+
+def test_recipe_remove_points_at_the_domain_that_declares_it(tmp_path, conf, capsys):
+    layout(tmp_path, conf)
+    folder = tmp_path / "kb" / "domains" / "d"
+    folder.mkdir(parents=True)
+    (folder / "domain.toml").write_text('name = "d"\ndescription = "x"\n[[recipes]]\nname = "brief"\ndescription = "d"\nsteps = [{ step = "take", n = 1 }]\n', encoding="utf-8")
+    code, out, err = vyd(capsys, "recipe", "remove", "brief", "--project", "b")
+    assert code != 0 and "Domain d declares it, so remove it there with --domain" in err

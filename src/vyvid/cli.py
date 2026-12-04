@@ -41,8 +41,10 @@
     compare, by identifier, what the folder's project moved to a domain as it stood at the move's commit
     with the source file at the ref, the working tree by default. Exits 1 when something differs, 2 when a
     rev or the file cannot be read
-``vyd recipe add <name> --domain <domain> --description <text> [--step ...]``
-    add a recipe to a configured domain's domain.toml, checked as the loader reads it
+``vyd recipe add <name> (--domain <domain> | --project <project> [--file]) --description <text> [--step ...]``
+    add a recipe to a configured domain's domain.toml, or to a project's entry or vyvid.toml, checked as the loader reads it
+``vyd recipe remove <name> (--domain <domain> | --project <project> [--file])``
+    remove it again
 ``vyd recipe list [--in folder]`` and ``vyd recipe run <name> "<question>" [--in folder] [--all] [--json] [--stop-at-glue]``
     the named chains of queries the folder's stack declares, and one run as a briefing within its budget.
     A run that stops at a glue step exits 3, and ``vyd recipe run --resume <state> --glue-output <file>`` goes on
@@ -907,13 +909,21 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--dry-run", action="store_true")
     p = sub.add_parser("recipe", help="the named chains of queries of a folder's stack").add_subparsers(dest="recipe_command", required=True)
     p.add_parser("list", help="each recipe of the stack, its scope and when to use it").add_argument("--in", dest="folder", default=".")
-    r = p.add_parser("add", help="add a recipe to the domain.toml of a configured domain")
-    r.add_argument("name", help="the recipe's name. Declared by two domains, the later replaces the earlier, so name it for its domain")
-    r.add_argument("--domain", required=True, help="the configured domain whose manifest gets the recipe")
+    r = p.add_parser("add", help="add a recipe to a configured domain's domain.toml, or to a project")
+    r.add_argument("name", help="the recipe's name. Declared twice, the later or the narrower replaces the other, so name a domain's for its domain")
+    r.add_argument("--domain", help="the configured domain whose manifest gets the recipe, which may have no glue step")
+    r.add_argument("--project", help="the project whose recipes get it, in your configuration or, with --file, in the vyvid.toml here. A glue step is allowed, and a person must add it")
+    r.add_argument("--file", action="store_true", help="with --project, write to the vyvid.toml of the repository you are in")
     r.add_argument("--description", required=True, help="when to use it, which vyd recipe list shows")
     r.add_argument("--budget", type=int, help="its size in tokens, 1000 unless given")
     r.add_argument("--step", action="append", default=[], metavar="STEP", help="a step, such as 'find words={question} kind=standard limit=6', 'linked edges=decidedBy,evidencedBy direction=out', 'include ids=STD-1' or 'take n=4'. Repeat in order. Without any, the recipe finds over the question and takes four")
     r.add_argument("--kind", help="with no --step, the kind its find is limited to")
+    r.add_argument("--dry-run", action="store_true", help="print the change and write nothing")
+    r = p.add_parser("remove", help="remove a recipe from a configured domain's domain.toml, or from a project")
+    r.add_argument("name")
+    r.add_argument("--domain", help="the configured domain that declares it")
+    r.add_argument("--project", help="the project that declares it, in your configuration or, with --file, in the vyvid.toml here")
+    r.add_argument("--file", action="store_true", help="with --project, the vyvid.toml of the repository you are in")
     r.add_argument("--dry-run", action="store_true", help="print the change and write nothing")
     r = p.add_parser("run", help="run one recipe for a question and print its briefing")
     r.add_argument("name", nargs="?")
@@ -1107,7 +1117,10 @@ def main(argv: list[str] | None = None) -> int:
         if arguments.command == "reads":
             return reads_command(arguments)
         if arguments.command == "recipe" and arguments.recipe_command == "add":
-            return configure.recipe_add(arguments.domain, arguments.name, arguments.description, arguments.budget, arguments.step, arguments.kind, arguments.dry_run, _person)
+            return configure.recipe_add(arguments.domain, arguments.project, arguments.file, arguments.name, arguments.description, arguments.budget, arguments.step,
+                                        arguments.kind, arguments.dry_run, _person)
+        if arguments.command == "recipe" and arguments.recipe_command == "remove":
+            return configure.recipe_remove(arguments.domain, arguments.project, arguments.file, arguments.name, arguments.dry_run, _person)
         if arguments.command == "recipe":
             return recipe_command(arguments, parser)
         if arguments.command == "store":
