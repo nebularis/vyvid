@@ -2176,7 +2176,7 @@ steps = [
 
 A parent must be configured on the machine. Declaring `parents` does not download or configure it.
 
-The scaffold wrote a family named after the register type, `STANDARD` here, and a recipe called `how-do-i`. That recipe name is already declared by the tools, Python and Haskell domains, so rename it before the domain is used beside them.
+The scaffold wrote a family named after the register type, `STANDARD` here, and a recipe called `how-to-in-api-design`, named for the domain, since `how-do-i` is declared by the tools, Python and Haskell domains and a recipe name declared twice replaces the earlier. `--recipe <name>` chooses another name, which the manifest and the skill both carry. A name another configured domain declares is reported when the domain is written. `vyd recipe add <name> --domain api-design --description "..."` adds a further recipe to the manifest.
 
 Manifest paths must remain inside the domain. A manifest cannot grant itself trust or set its remote or Git update policy, because those belong in the user configuration.
 

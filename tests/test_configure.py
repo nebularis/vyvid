@@ -710,3 +710,91 @@ def test_fetch_reads_is_a_switch_that_is_off_unless_the_user_turns_it_on(tmp_pat
     with pytest.raises(cf.ConfigError) as refused:
         cf.load(tmp_path / "c.toml", '[framework]\nfetch_reads = "yes"\n')
     assert refused.value.problems == ["[framework]: fetch_reads must be true or false"]
+
+
+# ---- recipe add ------------------------------------------------------------------------------------------
+
+def manifest_domain(tmp_path: Path, conf: Path, name: str = "api", text: str | None = None) -> Path:
+    folder = tmp_path / name
+    folder.mkdir()
+    (folder / "domain.toml").write_text(text if text is not None else f'name = "{name}"\ndescription = "x"\nvisibility = "public"\n', encoding="utf-8")
+    before = conf.read_text(encoding="utf-8") if conf.exists() else ""
+    conf.write_text(before + f'[[domains]]\nname = "{name}"\npath = "{folder.as_posix()}"\n', encoding="utf-8")
+    return folder
+
+
+def recipes_of(folder: Path) -> list[dict]:
+    return tomllib.loads((folder / "domain.toml").read_text(encoding="utf-8")).get("recipes", [])
+
+
+def test_recipe_add_writes_a_recipe_the_loader_reads_and_a_second_one_after_it(tmp_path, conf, capsys):
+    folder = manifest_domain(tmp_path, conf)
+    ok(capsys, "recipe", "add", "api-brief", "--domain", "api", "--description", "When designing an API", "--kind", "standard")
+    assert recipes_of(folder) == [{"name": "api-brief", "description": "When designing an API", "steps": [
+        {"step": "find", "words": "{question}", "kind": "standard", "limit": 6}, {"step": "take", "n": 4}]}]
+    ok(capsys, "recipe", "add", "api-why", "--domain", "api", "--description", "Why a standard says so", "--budget", "800",
+       "--step", "find words={question} kind=standard,decision limit=3", "--step", "linked edges=decidedBy,evidencedBy direction=out", "--step", "take n=2 per_kind=true")
+    assert [r["name"] for r in recipes_of(folder)] == ["api-brief", "api-why"]
+    assert recipes_of(folder)[1]["budget"] == 800 and recipes_of(folder)[1]["steps"] == [
+        {"step": "find", "words": "{question}", "kind": "standard,decision", "limit": 3},
+        {"step": "linked", "edges": ["decidedBy", "evidencedBy"], "direction": "out"}, {"step": "take", "n": 2, "per_kind": True}]
+    config = load()
+    assert [r.name for r in config.domains["api"].recipes] == ["api-brief", "api-why"]
+
+
+def test_recipe_add_keeps_what_the_manifest_already_says_and_dry_run_writes_nothing(tmp_path, conf, capsys):
+    text = '# my domain\nname = "api"\ndescription = "x"   # keep me\nvisibility = "public"\n\n[families]\nSTANDARD = { defined = "standards.md", type = "standard" }\n'
+    folder = manifest_domain(tmp_path, conf, text=text)
+    code, out, _ = vyd(capsys, "recipe", "add", "api-brief", "--domain", "api", "--description", "d", "--dry-run")
+    assert code == 0 and "dry run, nothing written" in out and (folder / "domain.toml").read_text(encoding="utf-8") == text
+    ok(capsys, "recipe", "add", "api-brief", "--domain", "api", "--description", "d")
+    written = (folder / "domain.toml").read_text(encoding="utf-8")
+    assert written.startswith(text.rstrip("\n")) and "# keep me" in written and "[[recipes]]" in written
+
+
+def test_recipe_add_refuses_a_bad_request_and_writes_nothing(tmp_path, conf, capsys):
+    folder = manifest_domain(tmp_path, conf)
+    before = (folder / "domain.toml").read_text(encoding="utf-8")
+    for argv, message in (
+        (["BadName", "--domain", "api", "--description", "d"], "a recipe needs a unique lower-case name"),
+        (["r", "--domain", "nowhere", "--description", "d"], "is not configured"),
+        (["r", "--domain", "api", "--description", " "], "needs a description"),
+        (["r", "--domain", "api", "--description", "d", "--step", "wander words=x"], "a step needs a 'step' of"),
+        (["r", "--domain", "api", "--description", "d", "--step", "find"], "needs 'words'"),
+        (["r", "--domain", "api", "--description", "d", "--step", "find words=x limit=0"], "'limit' must be"),
+        (["r", "--domain", "api", "--description", "d", "--step", "find words=x limit=many"], "must be a number"),
+        (["r", "--domain", "api", "--description", "d", "--step", "linked edges=likes"], "'edges' must be"),
+        (["r", "--domain", "api", "--description", "d", "--step", "find words"], "is not key=value"),
+        (["r", "--domain", "api", "--description", "d", "--step", "glue command=make"], "a cloned domain runs no code"),
+        (["r", "--domain", "api", "--description", "d", "--step", "take n=1", "--kind", "standard"], "give it or --step, not both"),
+        (["r", "--domain", "api", "--description", "d", "--budget", "0"], "budget must be"),
+    ):
+        code, out, err = vyd(capsys, "recipe", "add", *argv)
+        assert code != 0 and message in out + err, (argv, out, err)
+    assert (folder / "domain.toml").read_text(encoding="utf-8") == before
+
+
+def test_recipe_add_refuses_a_name_the_manifest_has_and_a_manifest_it_cannot_extend(tmp_path, conf, capsys):
+    folder = manifest_domain(tmp_path, conf)
+    ok(capsys, "recipe", "add", "r", "--domain", "api", "--description", "d")
+    code, out, err = vyd(capsys, "recipe", "add", "r", "--domain", "api", "--description", "again")
+    assert code != 0 and "declares the recipe 'r' already" in err and len(recipes_of(folder)) == 1
+    inline = 'name = "inline"\ndescription = "x"\nrecipes = [{ name = "a", description = "d", steps = [{ step = "take", n = 1 }] }]\n'
+    folder = manifest_domain(tmp_path, conf, "inline", inline)
+    code, out, err = vyd(capsys, "recipe", "add", "r", "--domain", "inline", "--description", "d")
+    assert code != 0 and "by hand" in err and (folder / "domain.toml").read_text(encoding="utf-8") == inline
+    (tmp_path / "bare").mkdir()
+    conf.write_text(conf.read_text(encoding="utf-8") + f'[[domains]]\nname = "bare"\npath = "{(tmp_path / "bare").as_posix()}"\n', encoding="utf-8")
+    code, out, err = vyd(capsys, "recipe", "add", "r", "--domain", "bare", "--description", "d")
+    assert code != 0 and "has no domain.toml" in err
+
+
+def test_recipe_add_reports_a_name_another_domain_declares(tmp_path, conf, capsys):
+    manifest_domain(tmp_path, conf, "first")
+    second = tmp_path / "second"
+    second.mkdir()
+    (second / "domain.toml").write_text('name = "second"\ndescription = "x"\n', encoding="utf-8")
+    conf.write_text(conf.read_text(encoding="utf-8") + f'\n[[domains]]\nname = "second"\npath = "{second.as_posix()}"\n', encoding="utf-8")
+    ok(capsys, "recipe", "add", "brief", "--domain", "first", "--description", "d")
+    code, out, err = vyd(capsys, "recipe", "add", "brief", "--domain", "second", "--description", "d")
+    assert code == 0 and "NOTE: the recipe 'brief' is also declared by first" in out and len(recipes_of(second)) == 1

@@ -331,6 +331,29 @@ The recipes of the folder's stack, each with its scope and when to use it. Check
 
 - A recipe in a narrower scope replaces one of the same name in a wider scope, so the list shows which one runs.
 
+#### `vyd recipe add`
+
+```bash
+vyd recipe add <name> --domain <domain> --description "<when to use it>" [--budget <tokens>] [--kind <kind>] [--dry-run]
+vyd recipe add <name> --domain <domain> --description "<when>" --step "find words={question} kind=standard limit=6" --step "take n=4"
+```
+
+Adds a recipe to the `domain.toml` of a configured domain, checks the manifest as the loader will read it, and writes it whole or not at all. Comments and the rest of the file stay as they were.
+
+| Option | Meaning |
+|---|---|
+| `--domain` | the configured domain whose manifest gets the recipe |
+| `--description` | when to use it, which `vyd recipe list` shows |
+| `--budget` | its size in tokens, 1000 unless given |
+| `--step` | one step, its name and then each `key=value`. A list is its items between commas. Repeat in order |
+| `--kind` | with no `--step`, the kind the default `find` is limited to |
+| `--dry-run` | print the change and write nothing |
+
+- With no `--step` the recipe finds over `{question}`, then takes four.
+- A glue step is refused, since a domain's recipe runs no code. A project's recipes are written by hand.
+- A name another configured domain declares is reported, since the later declaration replaces the earlier.
+- It refuses a name the manifest has, and a manifest that writes its recipes inline, which it does not extend.
+
 #### `vyd recipe run`
 
 ```bash
@@ -619,16 +642,18 @@ Without a role it lists the live sessions in this checkout. With `--role` it wri
 #### `vyd domain new`
 
 ```bash
-vyd domain new <name> [--registers <type>] [--path <folder>]
+vyd domain new <name> [--registers <type>] [--path <folder>] [--recipe <name>]
 ```
 
-Writes a new domain folder with a manifest, a facet stub, one empty register and a skill stub, initialises git where the folder is not in a repository, and prints the lines that would add it to your configuration.
+Writes a new domain folder with a manifest holding one recipe, a facet stub, one empty register and a skill stub that runs that recipe, initialises git where the folder is not in a repository, and prints the lines that would add it to your configuration.
 
 | Option | Meaning |
 |---|---|
 | `--registers type` | the register type of its first register, `note` by default |
 | `--path folder` | the folder to write, `domains/<name>` under the knowledge base by default |
+| `--recipe name` | the name of its first recipe, written in the manifest and the skill. `how-to-in-<name>` by default |
 
+- A recipe name declared by two domains means the later replaces the earlier, so the default is named for the domain. A name a configured domain already declares is reported.
 - It never changes your configuration. Add the domain with `vyd domain add` next.
 - The destination must be empty.
 - Despite the plural, `--registers` takes one type.

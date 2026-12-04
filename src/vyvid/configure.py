@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: MIT
 """Commands that edit the configuration: ``vyd domain add | remove | trust``, ``vyd project add | set | remove | scan`` and
-``vyd family add | remove``.
+``vyd family add | remove`` and ``vyd recipe add``.
 
 Every command works on text. It finds the table it changes by its header lines, edits that span and leaves
 the rest of the file as it was, comments and ordering included. tomlkit edits and renders the values inside a
@@ -62,6 +62,7 @@ class Refusal(Exception):
 class Target:
     path: Path
     project_file: bool
+    manifest: str | None = None  # the name of the domain whose domain.toml this is, which is checked by itself
 
 
 @dataclass
@@ -328,6 +329,10 @@ def _write(tg: Target, text: str) -> None:
 
 def _validate(tg: Target, text: str, plan: Plan) -> list[str]:
     """Every problem the real loader finds in the file as it would be."""
+    if tg.manifest:
+        problems: list[str] = []
+        cf._recipes(tomllib.loads(text).get("recipes"), tg.manifest, "domain", f"{tg.path}", problems)
+        return problems
     scope = None
     if tg.project_file:
         table, problems = cf.read_project_file(tg.path, text)
@@ -1025,3 +1030,83 @@ def project_scan(name: str, apply: bool, file: bool, dry_run: bool, person: Call
     except Refusal as refusal:
         return _fail(refusal.problems)
 
+
+# -- recipes ----------------------------------------------------------------------------------------------
+
+LIST_KEYS = ("edges", "ids", "command", "env", "code")
+NUMBER_KEYS = ("limit", "n", "seconds")
+
+
+def parse_step(text: str) -> dict:
+    """A step as ``find words={question} kind=standard limit=6``: its name, then each key and value. A list is
+    its items between commas, and a number or true and false is read as one. The loader checks the rest."""
+    try:
+        words = shlex.split(text)
+    except ValueError as error:
+        raise Refusal(f"step '{text}' does not parse ({error})")
+    if not words:
+        raise Refusal("a step is empty. Write its name and then each key=value, as in find words={question} limit=6")
+    step: dict = {"step": words[0]}
+    for word in words[1:]:
+        key, equals, value = word.partition("=")
+        if not equals or not key:
+            raise Refusal(f"step '{text}': '{word}' is not key=value")
+        if key in step:
+            raise Refusal(f"step '{text}': '{key}' is given twice")
+        if key in LIST_KEYS:
+            step[key] = value.split(",")
+        elif key in NUMBER_KEYS:
+            try:
+                step[key] = float(value) if key == "seconds" and "." in value else int(value)
+            except ValueError:
+                raise Refusal(f"step '{text}': '{key}' must be a number, not '{value}'")
+        elif key == "per_kind":
+            if value not in ("true", "false"):
+                raise Refusal(f"step '{text}': per_kind is true or false, not '{value}'")
+            step[key] = value == "true"
+        else:
+            step[key] = value
+    return step
+
+
+def recipe_block(name: str, description: str, budget: int | None, steps: list[dict]) -> list[str]:
+    """A recipe as its manifest text, the steps one to a line."""
+    return ["[[recipes]]", f"name = {_rhs(name)}", f"description = {_rhs(description)}", *([f"budget = {budget}"] if budget is not None else []),
+            "steps = [", *(f"  {_rhs(step)}," for step in steps), "]"]
+
+
+def recipe_add(domain: str, name: str, description: str, budget: int | None, steps: list[str], kind: str | None, dry_run: bool,
+               person: Callable[[], bool]) -> int:
+    """Add a recipe to the domain.toml of a configured domain. With no step, it is a find over ``{question}``, then a take of four."""
+    from .newdomain import clashes
+
+    try:
+        config = _user_config()
+        if domain not in config.domains:
+            raise Refusal(f"domain {domain!r} is not configured. The configured domains are {', '.join(sorted(config.domains)) or 'none'}")
+        folder = config.domains[domain].path
+        if folder is None or not (folder / "domain.toml").is_file():
+            raise Refusal(f"domain '{domain}' has no domain.toml to add a recipe to" + (". vyd domain new writes one" if folder else ", and no folder here"))
+        if steps and kind:
+            raise Refusal("--kind makes the default steps, so give it or --step, not both")
+        parsed = [parse_step(s) for s in steps] or [{"step": "find", "words": "{question}", **({"kind": kind} if kind else {}), "limit": 6}, {"step": "take", "n": 4}]
+        tg = Target(folder / "domain.toml", False, manifest=domain)
+
+        def edit(lines: list[str], data: dict):
+            if any(r.get("name") == name for r in data.get("recipes", []) if isinstance(r, dict)):
+                raise Refusal(f"domain '{domain}' declares the recipe '{name}' already. Edit it in {tg.path}")
+            if "recipes" in data and not any(line.strip() == "[[recipes]]" for line in lines):
+                raise Refusal(f"{tg.path} writes its recipes in a form this command does not extend. Add the recipe by hand")
+            block = recipe_block(name, description, budget, parsed)
+
+            def change(d: dict) -> None:
+                d.setdefault("recipes", []).append({"name": name, "description": description, **({"budget": budget} if budget is not None else {}), "steps": parsed})
+
+            return _append(lines, block), change
+
+        plan = Plan(edit)
+        if others := clashes(name, domain):
+            plan.notes.append(f"NOTE: the recipe '{name}' is also declared by {', '.join(others)}, and a recipe declared twice replaces the earlier. Choose another name")
+        return run(tg, plan, dry_run, person)
+    except Refusal as refusal:
+        return _fail(refusal.problems)

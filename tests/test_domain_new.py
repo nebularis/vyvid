@@ -55,7 +55,7 @@ def test_a_new_domain_loads_audits_clean_and_is_a_repository(tmp_path, monkeypat
     assert findings and all(f.kind == "html-comment" and "SPDX" in f.text for f in findings), findings
     configure(tmp_path, monkeypatch, f'[[domains]]\nname = "tools"\npath = "{folder.as_posix()}"\n')
     config = load()
-    assert list(config.domains["tools"].families) == ["NOTE"] and [r.name for r in config.domains["tools"].recipes] == ["how-do-i"]
+    assert list(config.domains["tools"].families) == ["NOTE"] and [r.name for r in config.domains["tools"].recipes] == ["how-to-in-tools"]
     (folder / "notes.md").write_text((folder / "notes.md").read_text(encoding="utf-8") + NOTE, encoding="utf-8")
     result = builder.build(config, None, embed=False, scopes=[config.general, config.domains["tools"]])
     assert result.counts["Note"] == 1 and all("embeddings" in p for p in result.problems), result.problems
@@ -132,3 +132,42 @@ def test_the_printed_snippet_parses_and_gives_back_a_path_with_backslashes(tmp_p
     assert "vyd domain add" in out and "which vyd does not change" not in out
     snippet = out.split("Add this to your configuration", 1)[1].split("\n\n", 1)[1]
     assert tomllib.loads(snippet)["domains"][0]["path"] == str(folder.resolve())
+
+
+def recipe_of(folder):
+    import tomllib
+
+    manifest = tomllib.loads((folder / "domain.toml").read_text(encoding="utf-8"))
+    (recipe,) = manifest["recipes"]
+    return recipe["name"], (folder / "skills" / "tools" / "SKILL.md").read_text(encoding="utf-8")
+
+
+def test_the_first_recipe_is_named_for_its_domain_and_the_skill_runs_that_name(tmp_path):
+    folder = tmp_path / "tools"
+    assert newdomain.new("tools", "note", folder) == 0
+    name, skill = recipe_of(folder)
+    assert name == "how-to-in-tools" and 'vyd recipe run how-to-in-tools "<question>"' in skill and "how-do-i" not in skill
+
+
+def test_recipe_names_the_first_recipe_in_the_manifest_and_the_skill_alike(tmp_path):
+    folder = tmp_path / "tools"
+    assert newdomain.new("tools", "note", folder, "tool-brief") == 0
+    name, skill = recipe_of(folder)
+    assert name == "tool-brief" and 'vyd recipe run tool-brief "<question>"' in skill
+
+
+def test_a_bad_recipe_name_writes_nothing(tmp_path, capsys):
+    for bad in ("Bad", "1x", "a b", ""):
+        assert newdomain.new("tools", "note", tmp_path / "x", bad) == 2
+    assert not (tmp_path / "x").exists() and "is not a recipe name" in capsys.readouterr().out
+
+
+def test_a_recipe_name_a_configured_domain_declares_is_reported_and_still_written(tmp_path, monkeypatch, capsys):
+    other = tmp_path / "other"
+    assert newdomain.new("other", "note", other, "shared-brief") == 0
+    configure(tmp_path, monkeypatch, f'[[domains]]\nname = "other"\npath = "{other.as_posix()}"\n')
+    capsys.readouterr()
+    assert newdomain.new("tools", "note", tmp_path / "tools", "shared-brief") == 0
+    out = capsys.readouterr().out
+    assert "NOTE: the recipe 'shared-brief' is also declared by other" in out and (tmp_path / "tools" / "domain.toml").is_file()
+    assert newdomain.new("more", "note", tmp_path / "more") == 0 and "NOTE: the recipe" not in capsys.readouterr().out
