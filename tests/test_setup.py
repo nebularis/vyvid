@@ -14,7 +14,7 @@ import pytest
 from test_checkouts import quiet_git  # noqa: F401  an autouse fixture
 from test_project_file import commit, put, sh
 from vyvid import cli, setup
-from vyvid.config import load
+from vyvid.config import ConfigError, load
 
 
 @pytest.fixture(autouse=True)
@@ -69,7 +69,25 @@ def test_kb_accept_refuses_the_same_way(monkeypatch, capsys):
 def test_an_unset_kb_says_where_to_set_it_and_what_to_run(tmp_path, capsys):
     assert cli.main(["domain", "add", "lifecycle", "--remote", "https://example.org/x.git", "--dry-run"]) == 1
     err = capsys.readouterr().err
-    assert "needs 'kb', which is not set" in err and "[framework]" in err and "vyd setup" in err
+    assert "needs 'kb', which is not set" in err and "[framework]" in err and "vyd setup" in err and "--path" in err
+    assert err.count("vyd:") == 1, "one cause is said once"
+
+
+def test_a_configured_domain_with_no_path_and_no_kb_is_one_problem(tmp_path):
+    path = tmp_path / "config.toml"
+    path.write_text('[[domains]]\nname = "fsharp"\nremote = "https://example.org/x.git"\n', encoding="utf-8")
+    with pytest.raises(ConfigError) as error:
+        load(path)
+    assert error.value.problems == ["domain 'fsharp': has no path, and its default folder, kb:domains/fsharp, needs 'kb', which is not set. "
+                                    "Give the domain a path, or set kb in the [framework] table of your configuration, or run vyd setup"]
+
+
+def test_a_domain_path_that_cannot_be_named_is_reported_once(tmp_path):
+    path = tmp_path / "config.toml"
+    path.write_text('[[domains]]\nname = "fsharp"\npath = "kb:domains/fsharp"\n', encoding="utf-8")
+    with pytest.raises(ConfigError) as error:
+        load(path)
+    assert len(error.value.problems) == 1 and "needs 'kb'" in error.value.problems[0]
 
 
 # ---- SU-2: vyd setup ----------------------------------------------------------------------------

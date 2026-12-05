@@ -840,6 +840,8 @@ def _expand(value: str, bases: dict[str, Path | None], where: str, problems: lis
     command happens to run in, where a domain's manifest could name a file outside it."""
     for token, base in bases.items():
         if value.startswith(token + ":"):
+            if base is None and token == "self":  # a domain whose own folder could not be named, which was reported once already
+                return None
             if base is None:
                 hint = ". Set kb in the [framework] table of your configuration, or run vyd setup" if token == "kb" else ""
                 problems.append(f"{where}: '{value}' needs '{token}', which is not set{hint}")
@@ -1514,7 +1516,12 @@ def load(path: Path | None = None, text: str | None = None) -> Config:
         if not NAME_RE.match(name) or name in domains or name in set_aside or name == "general":
             problems.append(f"{where}: a domain needs a unique lower-case name")
             continue
-        root = _expand(d.get("path", f"kb:domains/{name}"), {"kb": kb}, where, problems)
+        if "path" not in d and kb is None:
+            problems.append(f"{where}: has no path, and its default folder, kb:domains/{name}, needs 'kb', which is not set. Give the domain a path, "
+                            "or set kb in the [framework] table of your configuration, or run vyd setup")
+            root = None
+        else:
+            root = _expand(d.get("path", f"kb:domains/{name}"), {"kb": kb}, where, problems)
         # The configuration's keys replace the manifest's, so a user can override a domain locally.
         given = {k: v for k, v in d.items() if k not in ("name", "path")}
         theirs: list[str] = []

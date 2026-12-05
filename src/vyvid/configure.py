@@ -466,7 +466,11 @@ def domain_add(name: str, path: str | None, remote: str | None, trust: str, comm
             kb = tomllib.loads(_read(cf.config_path())).get("framework", {}).get("kb")
         except tomllib.TOMLDecodeError:
             kb = None  # run() reports a file that does not parse
-        folder = Path(path).expanduser() if path else (Path(kb).expanduser() / "domains" / name if kb else None)
+        if path is None and not kb:
+            raise Refusal(f"domain {name} has no --path, and its default folder, kb:domains/{name}, needs 'kb', which is not set. Give it a --path, "
+                          f"or set kb in the [framework] table of {cf.config_path()}, or run vyd setup. "
+                          "vyd kb clone and vyd kb pull look after a domain whose folder is under kb")
+        folder = Path(path).expanduser() if path else Path(kb).expanduser() / "domains" / name
         notes = []
         if folder is not None and not folder.exists():
             notes.append(f"{folder} does not exist yet. " + (f"Clone it with: vyd kb clone {name}" if remote else f"Write it with: vyd domain new {name} --path {shlex.quote(str(folder))}"))
