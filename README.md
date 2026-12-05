@@ -144,6 +144,8 @@ Without `--project` it sets up each agent client at user level. For each client 
 - Generated files whose source is gone are removed, except that `--project` removes none while a domain or a read the project uses is not reviewed, since their skills could not be composed. It then writes what it can, names each such domain with the line that reviews it, and exits 1.
 - A skill with a placeholder nobody gives a value for is not written, and the command names the value and exits 1.
 - A knowledge domain gives no skills, and a private domain's skills never go into a checkout.
+- A domain whose entry says `skill_form = "verbatim"` has each skill's folder copied as it is, with the domain's licence where the folder has none and no prefix on its name. Its front matter must meet the Agent Skills specification.
+- `skip_skills` in a project names installed skills it leaves out.
 - Copilot documents no user-level hook file, so `--hooks` with `--client copilot` writes nothing and exits 1. Register its hook with `--project`.
 - Do not edit generated skills. Change their sources and run it again.
 
@@ -478,7 +480,7 @@ Fails on a row of the project's own registers whose claim is over its limit, 200
 vyd check skills [folder] [--from old/SKILL.md ...] [--map map.tsv]
 ```
 
-Fails where a skill committed in the checkout differs from what its sources compose to, is missing, has no source any longer or lacks a placeholder value.
+Fails where a skill committed in the checkout differs from what its sources compose to, is missing, has no source any longer or lacks a placeholder value, where a file of a copied skill's folder differs from the domain's, and where `skip_skills` names a skill no source makes.
 
 | Option | Meaning |
 |---|---|
@@ -745,7 +747,7 @@ Each managed domain, a git clone of its remote under the knowledge base, with it
 vyd kb clone [domain ...]
 ```
 
-Clones the named domains, or every managed domain whose folder is missing. Run it after `vyd domain add --remote` or on a new machine.
+Clones the named domains, or every managed domain whose folder is missing. Run it after `vyd domain add --remote` or on a new machine. A domain reviewed at a commit is left at that commit, so it gives what was reviewed.
 
 #### `vyd kb pull`
 
@@ -826,7 +828,7 @@ vyd project set <name> <key> <value> ... [--file] [--dry-run]
 
 Sets a plain key of a project. A list key takes several values and replaces the list.
 
-- The keys are `docs`, `code`, `visibility`, `docs_visibility`, `doc_share`, `skill_prefix`, `skill_additions`, `domains`, `contract`, `skills`, `facets`, `register_types`, `vocabulary`, `skill_targets`, `hook_clients` and `remote`.
+- The keys are `docs`, `code`, `visibility`, `docs_visibility`, `doc_share`, `skill_prefix`, `skill_additions`, `domains`, `contract`, `skills`, `facets`, `register_types`, `vocabulary`, `skill_targets`, `skip_skills`, `hook_clients` and `remote`.
 - `skills`, `skill_additions`, `hook_clients` and `skill_targets` change what a client loads or runs, so they need a person at a terminal.
 - `moves` and `extractors` are tables, edited by hand. `families` has its own commands, and `recipes` has `vyd recipe add` and `vyd recipe remove`.
 
@@ -1101,7 +1103,7 @@ A word of the ladder is dated from `dated_from`, which is the third word unless 
 
 ## Skills that reach an agent
 
-A domain ships `skills/<name>/SKILL.md`, the format Claude Code and VS Code both read. A project's `vyvid.toml` says what it uses, and `vyd install --project` composes each skill and writes it into the checkout, under `.claude/skills` unless `skill_targets` says otherwise, to be committed. Every clone and worktree then has its skills, and so does a contributor without `vyd`. `vyd check skills` fails when a committed skill differs from what its sources compose to.
+A domain ships `skills/<name>/SKILL.md`, the format Claude Code and VS Code both read. A project's `vyvid.toml` says what it uses, and `vyd install --project` composes each skill and writes it into the checkout, under `.claude/skills` unless `skill_targets` says otherwise, to be committed. GitHub Copilot reads that folder too. Every clone and worktree then has its skills, and so does a contributor without `vyd`. `vyd check skills` fails when a committed skill differs from what its sources compose to.
 
 A project adds to a domain's skill with `.vyvid/skills/<domain>/<skill>.md`. Text under `## A heading` joins the domain's section of that name, `## A heading (replace)` takes its place, and a new heading follows at the end. Its front matter may give its own `description`. `{{name}}` in a skill is filled from the project's `skill_values`, then the domain's, and a value nobody gives stops that skill being written. `skill_prefix` sets how the skills are named, and a project's own skills, in the folders its `skills` names, are composed the same way.
 
@@ -1109,7 +1111,7 @@ A project adds to a domain's skill with `.vyvid/skills/<domain>/<skill>.md`. Tex
 [project]
 skill_prefix = "acme-"
 skill_values = { status = "docs/status", ask = "vyd find" }
-skill_targets = [".claude/skills", ".github/skills"]
+skill_targets = [".claude/skills"]
 hook_clients = ["claude-code", "copilot", "codex"]
 ```
 

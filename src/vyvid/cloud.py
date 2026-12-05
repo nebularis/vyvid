@@ -223,6 +223,34 @@ def owner_spec(item: str) -> str:
     return owner
 
 
+# The keys of a domain's entry that the script writes itself, for where the cloud keeps the domain and how far it trusts it.
+WRITTEN_BY_SCRIPT = {"name", "path", "remote", "trust", "commit", "visibility", "git"}
+LOCAL_PATH = re.compile(r"(?:[~/\\]|kb:|[A-Za-z]:[\\/])")
+
+
+def strings(value) -> list[str]:
+    if isinstance(value, str):
+        return [value]
+    if isinstance(value, dict):
+        return [s for v in value.values() for s in strings(v)]
+    return [s for v in value for s in strings(v)] if isinstance(value, list) else []
+
+
+def carried(config: cf.Config, name: str, notes: list[str]) -> dict:
+    """The keys of the user's entry for a domain that the script does not write itself, such as its parents, skill_form and
+    description, so the cloud reads the domain as this machine does. A key naming a path of this machine is left out, with a
+    note, since the cloud has no such folder, and the cloud reads the domain's own manifest or default there."""
+    out = {}
+    for key, value in config.domain_entries.get(name, {}).items():
+        if key in WRITTEN_BY_SCRIPT:
+            continue
+        if any(LOCAL_PATH.match(s) for s in strings(value)):
+            notes.append(f"domain {name}: its {key} names a path of this machine, so it is left out and the cloud reads the domain's own")
+            continue
+        out[key] = value
+    return out
+
+
 def build(config: cf.Config, named: list[str], grants: list[str], run: str | None = None,
           projects: list[str] | None = None, reviewed: list[str] | None = None, guard: list[str] | None = None,
           owners: list[str] | None = None) -> tuple[str, list[str], str]:
@@ -258,7 +286,7 @@ def build(config: cf.Config, named: list[str], grants: list[str], run: str | Non
             if not remote:
                 notes.append(f"domain {name}: left out, it has no remote")
                 continue
-            entry = {"name": name, "remote": https(remote), "trust": scope.trust, **({"commit": scope.commit} if scope.commit else {}),
+            entry = {"name": name, **carried(config, name, notes), "remote": https(remote), "trust": scope.trust, **({"commit": scope.commit} if scope.commit else {}),
                      "visibility": "public", "git": {"pull": "manual", "commit": "manual", "push": "manual"}}
             public.append(entry)
             notes.append(f"domain {name}: cloned from {https(remote)}")
@@ -317,7 +345,7 @@ def build(config: cf.Config, named: list[str], grants: list[str], run: str | Non
     blocks = [_block("framework", framework, array=False)]
     if guarded:
         blocks.append(_block("framework.guard", {"domains": guarded, **({"watch_owners": list(watching)} if watching else {})}, array=False))
-    blocks += [_block("domains", {"name": n, "path": place, "trust": "own", "visibility": "private",
+    blocks += [_block("domains", {"name": n, **carried(config, n, notes), "path": place, "trust": "own", "visibility": "private",
                                   **({"always_rules": f"self:{ALWAYS}/{n}.md"} if n in always else {})}) for n, (place, _) in embedded.items()]
     blocks += [_block("domains", e) for e in public]
     blocks += [_block("projects", {"name": n, "code": place}) for n, _, place in kept]

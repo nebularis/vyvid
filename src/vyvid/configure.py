@@ -40,7 +40,7 @@ from .resolve import layers, normalise_remote, project_file, remotes as git_remo
 SCALARS = {"docs": "path", "code": "path", "skill_additions": "path", "visibility": cf.VISIBILITIES, "docs_visibility": cf.VISIBILITIES,
            "skill_prefix": "text", "doc_share": "number"}
 LISTS = {"domains": "name", "contract": "path", "skills": "path", "facets": "path", "register_types": "path", "vocabulary": "path",
-         "skill_targets": "folder", "hook_clients": "client", "remote": "remote"}
+         "skill_targets": "folder", "skip_skills": "name", "hook_clients": "client", "remote": "remote"}
 ELSEWHERE = {"families": "vyd family add and vyd family remove", "moves": "hand-editing", "extractors": "hand-editing", "recipes": "vyd recipe add and vyd recipe remove"}
 # Keys whose change reaches what a client loads or runs, so a person at a terminal makes it.
 GATED = ("skills", "skill_additions", "hook_clients", "skill_targets")

@@ -66,7 +66,7 @@ A domain is a folder containing a `domain.toml` manifest and some combination of
 
 A domain can live in its own repository, inside another repository, or elsewhere on your machine.
 
-Domains may declare parent domains. Together, they form a **directed acyclic graph**: parents are included before their children, and cycles are invalid.
+Domains may declare parent domains. Together, they form a **directed acyclic graph**: parents are included before their children, and cycles are invalid. A child's skill or recipe replaces its parent's of the same name, and a parent that two of a project's domains share is included once.
 
 ### Projects
 
@@ -401,7 +401,7 @@ visibility = "public"
 docs = "code:docs"
 contract = "code:AGENTS.md"
 domains = ["lifecycle", "tools"]
-skill_targets = [".claude/skills", ".github/skills"]
+skill_targets = [".claude/skills"]
 hook_clients = ["claude-code", "copilot"]
 ```
 
@@ -411,7 +411,7 @@ This means:
 - Documents live under `docs/`.
 - `AGENTS.md` is its contract.
 - The project uses the lifecycle and tools domains.
-- Composed skills should be written for both configured skill locations.
+- Skills are written to `.claude/skills`, which Claude Code and GitHub Copilot both read.
 - Reminder hooks should be registered for the named clients.
 
 A repository file selects domains by **configured domain name**. It does not configure their remotes or clone them for contributors.
@@ -635,7 +635,7 @@ vyd project set example-service domains lifecycle tools
 vyd project set example-service visibility public
 ```
 
-The keys are `docs`, `code`, `visibility`, `docs_visibility`, `doc_share`, `skill_prefix`, `skill_additions`, `domains`, `contract`, `skills`, `facets`, `register_types`, `vocabulary`, `skill_targets`, `hook_clients` and `remote`. A list key takes several values, and replaces the list. Anything else is refused with a reason. The same holds for a hand-written `[[projects]]` entry: a key it does not read, such as `domian` for `domains`, makes the configuration unusable, and the message names the project, the key and the nearest key it does read, so a misspelt key never reads as a project that is not configured. The keys an entry reads are those above, `name`, `match`, `git`, `trust`, `reviewed_reads` and the tables of a `vyvid.toml`. A key that did nothing before, such as a note you kept in an entry, is refused now, so remove it. `families` has its own commands, in the next section, and `recipes` has `vyd recipe add --project` and `vyd recipe remove`. `moves` and `extractors` stay hand-edited, since each is a table whose meaning a one-line command would hide. `skills`, `skill_additions`, `hook_clients` and `skill_targets` change what a client loads or runs, so they need a person at a terminal.
+The keys are `docs`, `code`, `visibility`, `docs_visibility`, `doc_share`, `skill_prefix`, `skill_additions`, `domains`, `contract`, `skills`, `facets`, `register_types`, `vocabulary`, `skill_targets`, `skip_skills`, `hook_clients` and `remote`. A list key takes several values, and replaces the list. Anything else is refused with a reason. The same holds for a hand-written `[[projects]]` entry: a key it does not read, such as `domian` for `domains`, makes the configuration unusable, and the message names the project, the key and the nearest key it does read, so a misspelt key never reads as a project that is not configured. The keys an entry reads are those above, `name`, `match`, `git`, `trust`, `reviewed_reads` and the tables of a `vyvid.toml`. A key that did nothing before, such as a note you kept in an entry, is refused now, so remove it. `families` has its own commands, in the next section, and `recipes` has `vyd recipe add --project` and `vyd recipe remove`. `moves` and `extractors` stay hand-edited, since each is a table whose meaning a one-line command would hide. `skills`, `skill_additions`, `hook_clients` and `skill_targets` change what a client loads or runs, so they need a person at a terminal.
 
 ```bash
 vyd project remove example-service
@@ -1095,7 +1095,7 @@ User-level installation supports:
 - Claude Code, under `~/.claude`.
 - Copilot, under `~/.copilot`.
 
-Project skill destinations are configurable with `skill_targets`.
+Project skill destinations are configurable with `skill_targets`. Its default, `.claude/skills`, serves both clients, since GitHub Copilot reads a repository's skills from `.github/skills`, `.claude/skills` or `.agents/skills`. A second folder would only commit each skill twice.
 
 Reminder-hook configuration supports `claude-code`, `copilot`, and `codex`. This does not mean `vyd install --client codex` is supported.
 
@@ -2040,7 +2040,7 @@ You can configure:
 ```toml
 [project]
 skill_prefix = "example-"
-skill_targets = [".claude/skills", ".github/skills"]
+skill_targets = [".claude/skills"]
 ```
 
 Without a project prefix, domain-qualified naming helps distinguish skills from different domains. A skill named `design` in the `lifecycle` domain is installed as `lifecycle-design`, while the skill named `lifecycle` keeps its name.
@@ -2053,6 +2053,42 @@ After any source or configuration change:
 vyd install --project
 vyd check skills
 ```
+
+### Leave a skill out
+
+A project that wants a domain without one of its skills names that skill as it is installed:
+
+```toml
+[project]
+skip_skills = ["dotnet-build", "parse-dont-validate"]
+```
+
+The next `vyd install --project` writes neither and removes them where it wrote them before. `vyd check skills` fails on a name in `skip_skills` that no source makes, so a renamed skill does not leave a stale entry that hides nothing.
+
+### Use skills someone else wrote
+
+A repository of skills written to the [Agent Skills specification](https://github.com/agentskills/agentskills), with no `domain.toml` and nothing of Вивід in it, can be used as a domain. Its entry in your own configuration says how its skills are installed, and which domain it extends:
+
+```toml
+[[domains]]
+name = "fsharp"
+remote = "https://github.com/example/fsharp-skills"
+visibility = "public"
+trust = "reviewed"
+commit = "<the commit you read>"
+parents = ["dotnet"]
+skill_form = "verbatim"
+```
+
+With `skill_form = "verbatim"`, each folder under the repository’s `skills/` is copied into the project as it is: its `SKILL.md` byte for byte, with its scripts, references and assets, and no index header, values or additions. Where the folder holds no licence of its own, the repository’s `LICENSE` is copied into it, so each copy carries its terms. A file named `.vyvid-copied` marks the folder as Вивід’s, since its `SKILL.md` carries no mark. Where the repository is a git clone, only the files git tracks are copied.
+
+A copied skill keeps its folder’s name, with no domain or project prefix, since its own links and its `name` field use it. Its front matter must meet the specification: a `name` matching the folder, a `description` of at most 1024 characters, and the optional fields in their forms. A skill that does not, or that holds a link, is not written and the command exits 1. A copied skill never replaces another of the same name, or is replaced, so such a clash is a problem too, and `skip_skills` leaves both out. An addition under `skill_additions` is not applied to a copied skill, and the install says so.
+
+`vyd check skills` compares every file of a copied folder with the domain’s, and reports a file the domain does not ship. `vyd install --client` writes no copied skill to the user’s folder, since the copy in each project is the one a check covers.
+
+With `parents = ["dotnet"]`, a project that names `domains = ["fsharp"]` gets the `dotnet` domain too, before it. A `csharp` domain with the same parent can sit beside it, and a project naming both gets `dotnet` once.
+
+In a cloud session, `vyd kb clone` leaves a reviewed domain at the commit you reviewed, so the session gets what you read however far the repository has moved. `vyd cloud script` carries the entry’s other keys, such as `parents`, `skill_form` and `description`, and leaves out a key that names a path of your machine, with a note.
 
 ---
 

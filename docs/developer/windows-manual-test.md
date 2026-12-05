@@ -1597,7 +1597,7 @@ Step W7.2 { vyd install --project --in $Code; Get-ChildItem $Code -Recurse -File
 Step W7.3 { vyd check skills $Code }
 ```
 
-**Pass.** `skills check passed: 1 composed, 0 problem(s)`, exit code 0.
+**Pass.** `skills check passed: 1 composed, 0 copied, 0 problem(s)`, exit code 0.
 
 #### W7.4 The files use LF
 
@@ -1621,7 +1621,7 @@ Step W7.5 {
 }
 ```
 
-**Pass.** Two `ERROR: ... SKILL.md differs from what its sources compose to. Run vyd install --project` lines, `skills check failed: 1 composed, 2 problem(s)`, exit code 1. Both skill targets are reported on macOS after editing only one, so report what you see.
+**Pass.** Two `ERROR: ... SKILL.md differs from what its sources compose to. Run vyd install --project` lines, `skills check failed: 1 composed, 0 copied, 2 problem(s)`, exit code 1. Both skill targets are reported on macOS after editing only one, so report what you see.
 
 #### W7.6 Repair, then exit code 2
 
@@ -1671,7 +1671,7 @@ skill_targets = [".claude/skills", ".github/skills"]
 }
 ```
 
-**Expected on macOS.** A non-zero count of carriage returns in the clone, and `skills check passed: 1 composed, 0 problem(s)`, exit code 0, because the files are read with their line endings normalised. If it reports a skill as differing, mark FAIL with 'composed skill differs under CRLF', since every Windows contributor with `core.autocrlf` true would hit it.
+**Expected on macOS.** A non-zero count of carriage returns in the clone, and `skills check passed: 1 composed, 0 copied, 0 problem(s)`, exit code 0, because the files are read with their line endings normalised. If it reports a skill as differing, mark FAIL with 'composed skill differs under CRLF', since every Windows contributor with `core.autocrlf` true would hit it.
 
 Also convert the original in place and check again.
 

@@ -158,7 +158,9 @@ def accept(config: Config, scope: Scope, clock: Callable[[], float] = time.time)
 
 
 def clone(config: Config, scope: Scope) -> Result:
-    """Clone the domain's remote into its folder. A folder that holds anything else is reported and left alone."""
+    """Clone the domain's remote into its folder. A folder that holds anything else is reported and left alone. A domain
+    reviewed at a commit is left at that commit, on its default branch, so it gives what was reviewed and a later pull holds
+    upstream changes to its instruction-bearing files as it would for any clone."""
     folder = scope.path
     if scope.remote is None:
         return Result(scope.name, False, "no remote is configured, so there is nothing to clone")
@@ -168,7 +170,14 @@ def clone(config: Config, scope: Scope) -> Result:
         return Result(scope.name, False, f"{folder} exists and is not a clone of {scope.remote}, so it is left as it is")
     folder.parent.mkdir(parents=True, exist_ok=True)
     done = git(folder.parent, "clone", scope.remote, str(folder))
-    return Result(scope.name, done.returncode == 0, f"cloned {scope.remote}" if done.returncode == 0 else done.stderr.strip())
+    if done.returncode:
+        return Result(scope.name, False, done.stderr.strip())
+    if scope.trust != "reviewed" or not scope.commit:
+        return Result(scope.name, True, f"cloned {scope.remote}")
+    held = git(folder, "reset", "--hard", "--quiet", scope.commit)
+    if held.returncode:
+        return Result(scope.name, False, f"cloned {scope.remote}, which does not hold the reviewed commit {scope.commit}, so it gives knowledge alone: {held.stderr.strip()}")
+    return Result(scope.name, True, f"cloned {scope.remote} at the reviewed commit {scope.commit}")
 
 
 def is_due(policy, last: float | None, now: float) -> bool:

@@ -72,6 +72,13 @@ def for_user(config: Config) -> list[Scope]:
     return [d for d in config.domains.values() if d.trusted and here(d) and (d.visibility == "private" or d.user_skills)]
 
 
+def copied_elsewhere(config: Config) -> list[str]:
+    """A line for each domain whose skills would go to the user's folder and are copied as their author wrote them. Those go
+    into each project with vyd install --project, since a copy here would be the only one with no project to check it."""
+    return [f"no skill of domain {d.name} in the user's folder, since its skills are copied as their author wrote them. "
+            "vyd install --project copies them into each project that uses it" for d in for_user(config) if d.skill_form == "verbatim" and found(d)]
+
+
 def missing(config: Config) -> list[str]:
     """A line for each configured domain with no folder on this machine, and how to get it."""
     return [f"domain {d.name} has no folder here, at {d.path}, so it gives nothing on this machine. "
@@ -119,7 +126,7 @@ def files(config: Config, root: Path, client: str = "claude-code") -> list[tuple
         if not shipped or any(p.is_file() for p in d.readable(d.rules)) or d.recipes:
             out.append((root / "skills" / f"{DOMAIN_SKILL}{d.name}" / "SKILL.md", skill(d)))
         out += [(root / "skills" / skill_name(d, short, None) / "SKILL.md", compose(path.read_text(encoding="utf-8"), d, None, "", skill_name(d, short, None)).text)
-                for short, path in shipped.items()]
+                for short, path in shipped.items() if d.skill_form != "verbatim"]  # see copied_elsewhere
         if client in HAS_RULES:
             out += [(root / "rules" / path.name, f"{MARK}\n\n{path.read_text(encoding='utf-8')}") for path in d.readable(d.always_rules) if path.is_file()]
     return out
@@ -166,6 +173,8 @@ def install(config: Config, client: str, target: Path | None, dry_run: bool) -> 
     for line in missing(config):
         print(f"NOTE: {line}")
     users = {d.name for d in for_user(config)}
+    for line in copied_elsewhere(config):
+        print(f"NOTE: {line}")
     for d in (d for d in config.domains.values() if here(d) and d.name not in users):
         old = root / "skills" / f"{DOMAIN_SKILL}{d.name}" / "SKILL.md"
         if not d.trusted:

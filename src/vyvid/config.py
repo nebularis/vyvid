@@ -52,13 +52,18 @@ from .symbols import LANGUAGES
 from .work import settings as work_settings
 
 NAME_RE = re.compile(r"^[a-z][a-z0-9-]*$")
+# A skill's name as the Agent Skills specification has it: 1 to 64 lower-case letters, digits and hyphens, no hyphen first, last or twice.
+SKILL_NAME_RE = re.compile(r"^(?!.*--)[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$")
 COMMIT_RE = re.compile(r"^[0-9a-fA-F]{7,64}$")
 FAMILY_RE = re.compile(r"^[A-Za-z#][A-Za-z0-9#]*$")
 # How a family's identifiers are defined: a table row of a register, a file named by the identifier,
 # a heading that opens with it, or a bold lead or table row of a plan or sketch that raises a question.
 RULES = ("table", "file", "heading", "question")
 # The keys a domain may declare, in its manifest or in the configuration.
-DOMAIN_KEYS = {"description", "visibility", "parents", "families", "delegates", "facets", "register_types", "rules", "skills", "skill_values", "skill_prefix", "always_rules", "user_skills", "vocabulary", "extractors", "remote", "git", "recipes", "trust", "commit"}
+DOMAIN_KEYS = {"description", "visibility", "parents", "families", "delegates", "facets", "register_types", "rules", "skills", "skill_values", "skill_prefix", "skill_form", "always_rules", "user_skills", "vocabulary", "extractors", "remote", "git", "recipes", "trust", "commit"}
+# How a domain's skills are installed: composed with the project's values, additions and the index header, or copied as they are,
+# every file of each skill's folder, for skills written to the Agent Skills specification by someone else.
+SKILL_FORMS = ("composed", "verbatim")
 # Whether a scope's entries may be cited in a public project's text. A domain is private until its author says otherwise.
 VISIBILITIES = ("public", "private")
 # The file a repository names its own project in, and what it may not set or hold.
@@ -66,7 +71,7 @@ PROJECT_FILE = "vyvid.toml"
 PROJECT_REFUSED = ("code", "git", "remote", "trust", "match", "reviewed_reads")
 PROJECT_KEYS = {"name", "visibility", "docs", "contract", "skills", "facets", "register_types", "vocabulary", "families", "delegates",
                 "domains", "uses", "moves", "extractors", "recipes", "specialises", "identifiers", "symbols", "code_index", "doc_share", "work",
-                "skill_values", "skill_additions", "skill_prefix", "skill_targets", "hook_clients", "reads", "catalogue"}
+                "skill_values", "skill_additions", "skill_prefix", "skill_targets", "skip_skills", "hook_clients", "reads", "catalogue"}
 # What the user's own [[projects]] entry may hold: all a vyvid.toml may, and what only the user may.
 ENTRY_KEYS = PROJECT_KEYS | set(PROJECT_REFUSED) | {"docs_visibility"}
 # What a manifest may not set, since only the user decides where a domain comes from and how it is kept.
@@ -288,6 +293,8 @@ class Scope:
     user_skills: bool = False  # domains only: its skills go to the user's folder, which a private domain's always do
     skill_additions: Path | None = None  # projects only: the folder of <domain>/<skill>.md it adds to a domain's skills
     skill_prefix: str | None = None  # projects only: what its composed skills' names start with
+    skill_form: str = "composed"  # domains only, one of SKILL_FORMS
+    skip_skills: tuple[str, ...] = ()  # projects only: installed skill names its install leaves out
     skill_targets: tuple[str, ...] = (".claude/skills",)  # projects only: where in the checkout composed skills are written
     hook_clients: tuple[str, ...] = ("claude-code",)  # projects only: the clients install registers the reminder hook for
     facets: list[Path] = field(default_factory=list)
@@ -459,6 +466,7 @@ class Config:
     logs: bool = True  # false means no question is written to the ask and miss logs
     set_aside: dict[str, list[str]] = field(default_factory=dict)  # domain -> why its manifest or a parent's was refused
     entries: dict[str, dict] = field(default_factory=dict)  # the user's [[projects]] entries as written, by name
+    domain_entries: dict[str, dict] = field(default_factory=dict)  # the user's [[domains]] entries as written, by name, without name and path
     files_aside: dict[str, list[str]] = field(default_factory=dict)  # vyvid.toml path -> why the project it declares is set aside
     trusted_repositories: tuple[str, ...] = ()  # normalised origins whose committed vyvid.toml is trusted, in the user's own configuration only
     doc_share: float = 0.4  # the share of find --kind symbol's places documentation may take
@@ -984,6 +992,25 @@ def _inside_checkout(value, key: str, where: str, problems: list[str]) -> tuple[
     return tuple(v for v in value if v not in bad)
 
 
+def _skill_form(value, where: str, problems: list[str]) -> str:
+    if value is None:
+        return "composed"
+    if value not in SKILL_FORMS:
+        problems.append(f"{where}: skill_form must be one of {', '.join(SKILL_FORMS)}")
+        return "composed"
+    return value
+
+
+def _skip_skills(value, where: str, problems: list[str]) -> tuple[str, ...]:
+    """The installed names of skills a project leaves out, each a skill's name."""
+    if value is None:
+        return ()
+    if not isinstance(value, list) or not all(isinstance(v, str) and SKILL_NAME_RE.match(v) for v in value):
+        problems.append(f"{where}: skip_skills must be a list of skill names, as vyd install --project writes them")
+        return ()
+    return tuple(dict.fromkeys(value))
+
+
 def _hook_clients(value, where: str, problems: list[str]) -> tuple[str, ...]:
     known = ("claude-code", "copilot", "codex")
     if value is None:
@@ -1217,6 +1244,7 @@ def _domain(name: str, root: Path | None, merged: dict, kb: Path | None, where: 
         skills=_paths(merged.get("skills", "self:skills"), bases, where, problems),
         skill_values=_skill_values(merged.get("skill_values"), where, problems),
         skill_prefix=_skill_prefix_or_empty(merged.get("skill_prefix"), where, problems),
+        skill_form=_skill_form(merged.get("skill_form"), where, problems),
         always_rules=_paths(merged.get("always_rules"), bases, where, problems),
         user_skills=merged.get("user_skills") is True,
         facets=_paths(merged.get("facets", "self:facets.md"), bases, where, problems),
@@ -1379,6 +1407,7 @@ def _project(p: dict, name: str, code: Path, kb: Path | None, set_aside: dict[st
         skill_prefix=_skill_prefix(p.get("skill_prefix"), where, problems),
         skill_targets=_inside_checkout(p.get("skill_targets", [".claude/skills"]), "skill_targets", where, problems),
         hook_clients=_hook_clients(p.get("hook_clients"), where, problems),
+        skip_skills=_skip_skills(p.get("skip_skills"), where, problems),
         facets=_paths(p.get("facets"), bases, where, problems),
         register_types=_paths(p.get("register_types"), bases, where, problems),
         vocabulary=_paths(p.get("vocabulary"), bases, where, problems),
@@ -1476,6 +1505,7 @@ def load(path: Path | None = None, text: str | None = None) -> Config:
     )
 
     domains: dict[str, Scope] = {}
+    domain_entries: dict[str, dict] = {}
     set_aside: dict[str, list[str]] = {}
     unlisted: set[str] = set()  # domains whose parents the manifest names, since the user's entry does not
     for d in raw.get("domains", []):
@@ -1491,6 +1521,7 @@ def load(path: Path | None = None, text: str | None = None) -> Config:
         manifest = _manifest(root, name, where, theirs)
         found: list[str] = []
         domains[name] = _domain(name, root, {**manifest, **given}, kb, where, found)
+        domain_entries[name] = given
         if manifest:  # what the user's entry alone does not cause is the manifest's
             mine: list[str] = []
             _domain(name, root, given, kb, where, mine)
@@ -1549,7 +1580,7 @@ def load(path: Path | None = None, text: str | None = None) -> Config:
         fetch_reads = False
     config = Config(path if path.exists() else None, kb, general, domains, projects, _embedding(raw.get("embedding", {}), problems),
                     Path(framework["store"]).expanduser() if "store" in framework else None, tuple(trailers), glue, logs, set_aside, entries,
-                    fetch_reads=fetch_reads,
+                    fetch_reads=fetch_reads, domain_entries={n: e for n, e in domain_entries.items() if n in domains},
                     trusted_repositories=tuple(granted), doc_share=_share(framework.get("doc_share"), 0.4, "[framework]", problems),
                     guard=_guard(framework.get("guard"), domains, set_aside, problems), table=_table_style(framework.get("table"), problems),
                     colour=_colour_choice(framework.get("colour"), problems), colours=_colours(framework.get("colours"), problems))
