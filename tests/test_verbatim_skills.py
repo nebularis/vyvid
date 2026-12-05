@@ -329,3 +329,19 @@ def test_a_committed_skill_checked_out_with_crlf_still_matches(tmp_path):
     for path in [code / ".claude" / "skills" / "dotnet-build" / "SKILL.md", code / ".claude" / "skills" / "result-types" / "SKILL.md"]:
         path.write_bytes(path.read_bytes().replace(b"\n", b"\r\n"))
     assert skills.check(config, project, [], None) == 0
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows keeps no execute bit")
+def test_a_script_that_may_run_is_copied_so_it_may_run_and_check_sees_the_bit(tmp_path, capsys):
+    config, code = world(tmp_path, git=False)
+    script = config.domains["fsharp"].path / "skills" / "parse-dont-validate" / "scripts" / "check.fsx"
+    script.chmod(0o755)
+    project = config.projects["proj"]
+    assert skills.install_project(config, project, dry_run=False) == 0
+    copied = code / ".claude" / "skills" / "parse-dont-validate" / "scripts" / "check.fsx"
+    assert copied.stat().st_mode & 0o111 and not (copied.parent.parent / "SKILL.md").stat().st_mode & 0o111
+    copied.chmod(0o644)
+    capsys.readouterr()
+    assert skills.check(config, project, [], None) == 1 and "may not be run, as its source may" in capsys.readouterr().out
+    skills.install_project(config, project, dry_run=False)
+    assert copied.stat().st_mode & 0o111 and skills.check(config, project, [], None) == 0

@@ -68,6 +68,7 @@ class Written:
     text: str
     problems: tuple[str, ...] = ()
     files: tuple[tuple[str, bytes], ...] = ()
+    runnable: frozenset[str] = frozenset()  # the files of a copied skill whose source may be run, which their copies may be too
 
     @property
     def copied(self) -> bool:
@@ -250,11 +251,14 @@ def copy(scope: Scope, name: str, path: Path) -> tuple[Written, list[str]]:
     text = path.read_text(encoding="utf-8")
     problems, notes = spec_problems(name, text), []
     files: dict[str, bytes] = {}
+    runnable = set()
     for relative in skill_files(folder):
         if linked(folder, relative):
             problems.append(f"skill {name} of domain {scope.name} holds {relative}, a link, which vyvid does not copy")
         elif (folder / relative).is_file():  # a file git tracks may be missing from the folder
             files[relative] = (folder / relative).read_bytes()
+            if os.name != "nt" and (folder / relative).stat().st_mode & 0o111:
+                runnable.add(relative)
     if not any(n in files for n in LICENCES):
         own = [scope.path / n for n in LICENCES if scope.path is not None and (scope.path / n).is_file()]
         held = [p for p in own if not p.is_symlink() and scope.readable([p])]
@@ -264,7 +268,7 @@ def copy(scope: Scope, name: str, path: Path) -> tuple[Written, list[str]]:
             notes.append(f"skill {name} of domain {scope.name} carries no licence, and its domain's folder holds none to copy")
     files[COPIED] = (f"Copied by vyvid install from domain {scope.name}, every file as its author wrote it. "
                      "Do not edit this folder, change the domain instead.\n").encode("utf-8")
-    return Written(name, text, tuple(problems), tuple(sorted(files.items()))), notes
+    return Written(name, text, tuple(problems), tuple(sorted(files.items())), frozenset(runnable)), notes
 
 
 def skill_name(scope: Scope, short: str, project: Scope | None) -> str:
@@ -453,6 +457,14 @@ def write(folder: Path, skill: Written, dry_run: bool) -> None:
         path = folder / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(data)
+        if os.name != "nt" and runs(path) != (name in skill.runnable):
+            kept = path.stat().st_mode & ~0o111
+            path.chmod(kept | 0o111 if name in skill.runnable else kept)
+
+
+def runs(path: Path) -> bool:
+    """Whether a file may be run, as git records it, by any of its execute bits."""
+    return bool(path.stat().st_mode & 0o111)
 
 
 def remove(folder: Path, dry_run: bool) -> None:
@@ -519,6 +531,9 @@ def differences(folder: Path, skill: Written) -> list[str]:
     out = [f"{folder / name} {'is missing' if not (folder / name).is_file() else changed}. Run vyd install --project"
            for name, data in skill.wanted().items() if not (folder / name).is_file() or not same((folder / name).read_bytes(), data)]
     out += [f"{folder / name} is in a folder vyvid copied and its source does not ship it. Run vyd install --project" for name in sorted(unwanted(folder, skill))]
+    if os.name != "nt" and skill.copied:
+        out += [f"{folder / name} {'may not be run, as its source may' if name in skill.runnable else 'may be run, as its source may not'}. Run vyd install --project"
+                for name in skill.wanted() if (folder / name).is_file() and runs(folder / name) != (name in skill.runnable)]
     if not skill.copied and (folder / COPIED).is_file():
         out.append(f"{folder} was copied and its source is now composed. Run vyd install --project")
     return out
