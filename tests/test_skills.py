@@ -276,7 +276,7 @@ def test_install_with_no_client_sets_up_each_client_found_and_config_says_when_t
     assert (claude / "skills" / "lattice-boundaries").is_dir() and (copilot / "skills" / "lattice-boundaries").is_dir() and not absent.exists()
     assert install.out_of_date(config) == []
     (claude / "skills" / "lattice-boundaries" / "SKILL.md").write_text(f"---\nname: x\n---\n{skills.MARK}\n", encoding="utf-8")
-    assert "claude-code: 1 installed" in install.out_of_date(config)[0]
+    assert install.out_of_date(config) == [f"claude-code: 1 installed file(s) out of date under {claude}, skills/lattice-boundaries/SKILL.md. Run vyd install"]
 
 
 def test_a_missing_domain_is_named_gives_nothing_and_removes_nothing(tmp_path, capsys):

@@ -140,7 +140,8 @@ def out_of_date(config: Config) -> list[str]:
         if root.is_dir():
             stale = [p for p, text in files(config, root, client) if not p.exists() or (generated(p.read_text(encoding="utf-8", errors="replace")) and p.read_text(encoding="utf-8", errors="replace") != text)]
             if stale:
-                lines.append(f"{client}: {len(stale)} installed file(s) out of date. Run vyd install")
+                named = ", ".join(p.relative_to(root).as_posix() for p in stale)
+                lines.append(f"{client}: {len(stale)} installed file(s) out of date under {root}, {named}. Run vyd install")
     return lines
 
 
