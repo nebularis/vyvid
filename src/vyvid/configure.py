@@ -34,7 +34,7 @@ from .anchors import Fences
 from .config import Config, ConfigError, Scope
 from .credentials import private_dir
 from .registers import SEPARATOR_RE, DeclarationError, _cells, default_declarations, type_texts, types_for
-from .resolve import layers, normalise_remote, project_file, remotes as git_remotes
+from .resolve import layers, normalise_remote, origin, project_file, remotes as git_remotes
 
 # Project keys `project set` writes, by how the value is read. The rest of an entry has its own command or stays hand-edited.
 SCALARS = {"docs": "path", "code": "path", "skill_additions": "path", "visibility": cf.VISIBILITIES, "docs_visibility": cf.VISIBILITIES,
@@ -736,8 +736,8 @@ def reads_pin(project: Scope, read: str, commit: str, dry_run: bool, person: Cal
 
 def reads_review(project: str, read: str, commit: str, dry_run: bool, person: Callable[[], bool], code: Path | None = None) -> int:
     """Record, in the user's own configuration, that a person reviewed ``read`` at ``commit`` for ``project``. A project its
-    ``vyvid.toml`` alone declares gets an entry holding its code folder and the review, which the file's keys join, as the
-    cloud script writes one."""
+    ``vyvid.toml`` alone declares gets an entry holding the review, which joins the file in every checkout whose origin is
+    this one's, or, where there is no origin, the code folder of this checkout alone."""
     try:
         tg = target(False)
 
@@ -745,7 +745,8 @@ def reads_review(project: str, read: str, commit: str, dry_run: bool, person: Ca
             if project not in [p.get("name") for p in data.get("projects", [])]:
                 if code is None:
                     raise Refusal(f"project '{project}' is not in {tg.path} and has no code folder, so the review has nowhere to be kept")
-                entry = {"name": project, "code": place(str(code)), "reviewed_reads": {read: commit}}
+                found = origin(code)
+                entry = {"name": project, **({"match": {"remote": [found]}} if found else {"code": place(str(code))}), "reviewed_reads": {read: commit}}
                 return _append(lines, _block("projects", entry)), lambda d: d.setdefault("projects", []).append(copy.deepcopy(entry))
             entry = _find(lines, data, "projects", project)
 
@@ -793,6 +794,8 @@ def _project_scope(config: Config, tg: Target, name: str) -> Scope:
         return scope
     if name not in config.entries:
         raise Refusal(f"project '{name}' is not in {tg.path}" + (". A vyvid.toml declares it, so use --file" if name in config.projects else ""))
+    if name not in config.projects:
+        raise Refusal(f"project '{name}' has no code folder in {tg.path}, since its entry joins a vyvid.toml by origin. Change the file with --file")
     return config.projects[name]
 
 

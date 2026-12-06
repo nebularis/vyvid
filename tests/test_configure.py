@@ -677,7 +677,7 @@ def test_a_misspelt_key_in_a_project_entry_is_refused_naming_the_entry_the_key_a
 def test_a_misspelt_code_key_is_named_and_does_not_read_as_a_project_that_is_not_configured(tmp_path):
     with pytest.raises(cf.ConfigError) as refused:
         cf.load(tmp_path / "c.toml", f'[[projects]]\nname = "app"\ncod = "{tmp_path.as_posix()}/app"\n')
-    assert refused.value.problems == ["project 'app': unknown key 'cod', did you mean 'code'?", "project 'app': a project needs a code folder"]
+    assert refused.value.problems == ["project 'app': unknown key 'cod', did you mean 'code'?", "project 'app': a project needs a code folder, or match = { remote = [...] } to join the vyvid.toml of each checkout whose origin is one of them"]
 
 
 def test_a_key_near_to_none_is_refused_without_a_guess_and_every_unknown_key_is_listed(tmp_path):

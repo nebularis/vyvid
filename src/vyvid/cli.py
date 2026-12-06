@@ -1219,6 +1219,10 @@ def main(argv: list[str] | None = None) -> int:
                 say("note", text, f"NOTE: {text}")
         say("domains", ", ".join(config.domains) or "none")
         say("projects", ", ".join(config.projects) or "none")
+        for name, entry in config.entries.items():
+            if "code" not in entry:
+                text = f"adds its entry, reviews and all, to the vyvid.toml of each checkout whose origin is {', '.join(entry['match']['remote'])}"
+                say(f"project {name}", text, f"project {name} {text}")
         for name, why in config.set_aside.items():
             say("set aside", name)
             for problem in why:
@@ -1237,7 +1241,9 @@ def main(argv: list[str] | None = None) -> int:
         if project is not None and project.file is not None:
             standing = (("trusted" if configuration.file_recorded(project.file) else "trusted through trusted_repositories, as it is committed at HEAD") if project.trusted
                         else "not trusted, so it gives knowledge alone and runs nothing. A person runs vyd trust in a terminal, in that repository, or lists the repository's origin in trusted_repositories and commits the file")
-            say(f"project {project.name}", f"is declared in {project.file}, which is {standing}", f"project {project.name} is declared in {project.file}, which is {standing}")
+            joined = ". Your configuration's entry for it joins this checkout by its origin" if "code" not in config.entries.get(project.name, {"code": None}) else ""
+            text = f"is declared in {project.file}, which is {standing}{joined}"
+            say(f"project {project.name}", text, f"project {project.name} {text}")
         report.done()
         return 1 if config.set_aside or config.files_aside else 0
     except ConfigError as error:

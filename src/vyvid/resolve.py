@@ -50,6 +50,18 @@ def remotes(folder: Path) -> list[str]:
     return [normalise_remote(line.split(None, 1)[1]) for line in found.stdout.splitlines() if " " in line]
 
 
+def joins(entry: dict, root: Path) -> bool:
+    """Whether an entry with no code folder joins the checkout at ``root``: its ``origin`` is one the entry's match names.
+    Only ``origin`` counts, as for ``trusted_repositories``, so a fork that keeps this repository as ``upstream`` does not."""
+    return origin(root) in entry["match"]["remote"]
+
+
+def origin(folder: Path) -> str | None:
+    """The normalised ``origin`` of the repository holding ``folder``, if it has one."""
+    url = _git(folder, "remote", "get-url", "origin")
+    return normalise_remote(url) if url else None
+
+
 def _by_path(config: Config, folder: Path) -> tuple[Scope | None, int]:
     """The project whose code or documents folder holds ``folder`` most deeply, and how deep that is."""
     best, depth = None, -1
@@ -179,14 +191,16 @@ def _with_file(config: Config, folder: Path, file: Path) -> tuple[Config, Scope 
     name = table.get("name")
     near, depth = _by_path(config, folder)
     entry = config.entries.get(name) if isinstance(name, str) else None
-    same = entry is not None and "code" in entry and _same_repository(Path(entry["code"]).expanduser(), root)
+    if entry is not None and "code" not in entry and not joins(entry, root):
+        entry = None  # an entry that joins by origin leaves a checkout of another repository to its file alone
+    same = entry is not None and ("code" not in entry or _same_repository(Path(entry["code"]).expanduser(), root))
     if near is not None and near.name != name and depth >= len(root.parts):
         return None
     if entry is not None and not same:
         problems.append(f"{file}: project '{name}' is configured with the code folder {entry.get('code')}, which is not this repository")
     scope = None
     if not problems:
-        code = Path(entry["code"]).expanduser() if same else main_root(root)
+        code = Path(entry["code"]).expanduser() if same and "code" in entry else main_root(root)
         scope, problems = file_project(config, file, table, code, entry if same else None)
     if scope is None:
         return replace(config, files_aside={**config.files_aside, str(file): problems}), None

@@ -579,3 +579,57 @@ def test_a_review_for_a_project_its_vyvid_toml_alone_declares_adds_an_entry_with
     assert set(entry) == {"name", "code", "reviewed_reads"}, "the file's keys, its visibility among them, are left to the file"
     project = bind_in(load(), down)[1]
     assert project.reads["up"].standing(project) == "reviewed" and project.file is not None
+
+
+ORIGIN = "https://github.com/example/down.git"
+
+
+def joined_world(tmp_path, monkeypatch):
+    """Project down, declared by its vyvid.toml alone in a checkout with an origin, reviewed there, and a separate clone of it."""
+    from vyvid import cli
+
+    up, head = upstream(tmp_path)
+    down = downstream(tmp_path, head, read='skills = ["architecture"]\n')
+    sh(down, "remote", "add", "origin", ORIGIN)
+    configure(tmp_path, monkeypatch, f'[[projects]]\nname = "up"\ncode = "{up.as_posix()}"\n')
+    monkeypatch.setattr(cli, "_person", lambda: True)
+    assert run_cli("reads", "review", "up", "--in", str(down)) == 0
+    other = tmp_path / "elsewhere" / "down"
+    sh(tmp_path, "clone", "-q", str(down), str(other))
+    sh(other, "remote", "set-url", "origin", ORIGIN)
+    return down, other, head
+
+
+def test_a_review_is_kept_in_an_entry_that_joins_every_checkout_with_the_same_origin(tmp_path, monkeypatch):
+    down, other, head = joined_world(tmp_path, monkeypatch)
+    entry = next(p for p in tomllib.loads(configuration.own_config().read_text()).get("projects", []) if p["name"] == "down")
+    assert entry == {"name": "down", "match": {"remote": ["github.com/example/down"]}, "reviewed_reads": {"up": head}}
+    sh(down, "worktree", "add", "-q", str(tmp_path / "linked"))
+    for checkout in (down, other, tmp_path / "linked"):
+        config, project = bind_in(load(), checkout)
+        assert project is not None and project.code.resolve() == checkout.resolve() and not config.files_aside, checkout
+        assert project.reads["up"].standing(project) == "reviewed", checkout
+
+
+def test_a_checkout_of_another_origin_is_left_to_its_file_and_its_read_to_knowledge(tmp_path, monkeypatch):
+    down, other, _ = joined_world(tmp_path, monkeypatch)
+    sh(other, "remote", "set-url", "origin", "https://github.com/someone/fork.git")
+    sh(other, "remote", "add", "upstream", ORIGIN)
+    config, project = bind_in(load(), other)
+    assert project is not None and not config.files_aside and project.reads["up"].standing(project) == "knowledge"
+
+
+def test_an_entry_that_joins_by_origin_names_it_as_trusted_repositories_does(tmp_path, monkeypatch):
+    configure(tmp_path, monkeypatch, '[[projects]]\nname = "down"\nmatch = { remote = ["https://GitHub.com/example/down.git"] }\n')
+    with pytest.raises(configuration.ConfigError) as error:
+        load()
+    assert error.value.problems == ["project 'down': match remote 'https://GitHub.com/example/down.git' must be written as github.com/example/down"]
+
+
+def test_config_says_what_an_entry_that_joins_by_origin_does(tmp_path, monkeypatch, capsys):
+    down, _, _ = joined_world(tmp_path, monkeypatch)
+    capsys.readouterr()
+    run_cli("config", str(tmp_path))
+    assert "project down adds its entry, reviews and all, to the vyvid.toml of each checkout whose origin is github.com/example/down" in capsys.readouterr().out
+    run_cli("config", str(down))
+    assert "Your configuration's entry for it joins this checkout by its origin" in capsys.readouterr().out

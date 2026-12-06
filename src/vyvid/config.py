@@ -468,7 +468,7 @@ class Config:
     glue: str = "run"  # ``stop`` means vyd never runs glue itself, one of GLUE_CHOICES
     logs: bool = True  # false means no question is written to the ask and miss logs
     set_aside: dict[str, list[str]] = field(default_factory=dict)  # domain -> why its manifest or a parent's was refused
-    entries: dict[str, dict] = field(default_factory=dict)  # the user's [[projects]] entries as written, by name
+    entries: dict[str, dict] = field(default_factory=dict)  # the user's [[projects]] entries as written, by name, those with no code joining a vyvid.toml by origin
     domain_entries: dict[str, dict] = field(default_factory=dict)  # the user's [[domains]] entries as written, by name, without name and path
     files_aside: dict[str, list[str]] = field(default_factory=dict)  # vyvid.toml path -> why the project it declares is set aside
     trusted_repositories: tuple[str, ...] = ()  # normalised origins whose committed vyvid.toml is trusted, in the user's own configuration only
@@ -1485,6 +1485,24 @@ def file_project(config: Config, path: Path, table: dict, code: Path, entry: dic
     return (None, [f"{path}: {p}" for p in problems]) if problems else (scope, [])
 
 
+def _joining(entry: dict, where: str, problems: list[str]) -> list[str]:
+    """The origins an entry with no code folder joins, written as ``trusted_repositories`` is. Such an entry adds its keys, its
+    reviews among them, to the vyvid.toml of every checkout whose origin is one of them, wherever the checkout is."""
+    from .resolve import normalise_remote  # resolve imports this module
+
+    match = entry.get("match")
+    given = match.get("remote") if isinstance(match, dict) else None
+    given = [given] if isinstance(given, str) else given
+    if not given or not isinstance(given, list) or not all(isinstance(r, str) for r in given):
+        problems.append(f"{where}: a project needs a code folder, or match = {{ remote = [...] }} to join the vyvid.toml of each checkout "
+                        "whose origin is one of them")
+        return []
+    if wrong := [r for r in given if r != normalise_remote(r)]:
+        problems.append(f"{where}: match remote '{wrong[0]}' must be written as {normalise_remote(wrong[0])}")
+        return []
+    return list(given)
+
+
 def _stray(table: dict, known: set[str], where: str, holds: str) -> list[str]:
     """A problem for each key of ``table`` that nothing reads, naming the entry that reads it where one does, since a key written
     a line too high lands in the table above it and would otherwise do nothing."""
@@ -1568,11 +1586,12 @@ def load(path: Path | None = None, text: str | None = None) -> Config:
         for key in sorted(set(p) - ENTRY_KEYS):
             near = difflib.get_close_matches(key, sorted(ENTRY_KEYS), n=1, cutoff=0.6)
             problems.append(f"{where}: unknown key '{key}'" + (f", did you mean '{near[0]}'?" if near else ", which a project entry does not read. Remove it"))
-        if not NAME_RE.match(name) or name in projects or name in domains or name == "general":
+        if not NAME_RE.match(name) or name in entries or name in domains or name == "general":
             problems.append(f"{where}: a project needs a unique lower-case name, distinct from every domain")
             continue
         if "code" not in p:
-            problems.append(f"{where}: a project needs a code folder")
+            if joined := _joining(p, where, problems):
+                entries[name] = {**p, "match": {**p["match"], "remote": joined}}
             continue
         if (code := _nameable(Path(p["code"]).expanduser(), p["code"], f"project '{name}'", problems)) is None:
             continue

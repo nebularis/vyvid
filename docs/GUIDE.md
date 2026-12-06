@@ -3376,7 +3376,20 @@ code = "~/work/example-service"
 example-library = "0123456789abcdef0123456789abcdef01234567"
 ```
 
-The review is yours alone and never in the repository. A `vyvid.toml` that sets `reviewed_reads` is refused, so a repository cannot award itself the review. A review stands only while the pin still starts with the commit you recorded, so `vyd reads pin` lapses it until you review again. The command needs the project to have an entry in your configuration, and refuses with the command to add one when it has none.
+The review is yours alone and never in the repository. A `vyvid.toml` that sets `reviewed_reads` is refused, so a repository cannot award itself the review. A review stands only while the pin still starts with the commit you recorded, so `vyd reads pin` lapses it until you review again.
+
+A project that only its `vyvid.toml` declares has no entry in your configuration, and the review adds one that names the repository by its origin rather than a folder:
+
+```toml
+[[projects]]
+name = "example-service"
+match = { remote = ["github.com/example/example-service"] }
+
+[projects.reviewed_reads]
+example-library = "0123456789abcdef0123456789abcdef01234567"
+```
+
+An entry with `match` and no `code` adds its keys to the `vyvid.toml` of every checkout whose `origin` is one it names: the first clone, its worktrees and any other clone. It is written as `trusted_repositories` is, and only `origin` counts, so a fork that keeps the repository as `upstream` does not get your review. A checkout with no origin gets an entry with its `code` folder instead, which holds for that checkout and its worktrees alone. `vyd config` names each entry that joins by origin.
 
 An agent can run `vyd reads pin`, which only changes what is read, but it cannot review: `vyd reads review` refuses without a terminal.
 

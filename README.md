@@ -922,7 +922,7 @@ Fetches the commit a read pins from the `origin` of your clone of the source, by
 vyd reads review <name> [--in folder] [--dry-run]
 ```
 
-A person records, in their own configuration, that they read what a read brings at its pin, so the skills and recipes it lists reach agents and its entries lose the `U` mark. Where only the project's `vyvid.toml` declares it, the review adds an entry to your configuration holding the project's name, its code folder and the review, and the file still gives the rest. It prints the snapshot's path for each skill, the steps of each recipe and, after an earlier review, the `git diff` command since then.
+A person records, in their own configuration, that they read what a read brings at its pin, so the skills and recipes it lists reach agents and its entries lose the `U` mark. Where only the project's `vyvid.toml` declares it, the review adds an entry to your configuration with `match = { remote = [...] }` naming the checkout's origin, which joins the file in every checkout with that origin, and the file still gives the rest. It prints the snapshot's path for each skill, the steps of each recipe and, after an earlier review, the `git diff` command since then.
 
 - It needs a terminal, and a repository can never award itself a review.
 - A new pin lapses the review.
