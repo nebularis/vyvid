@@ -5,6 +5,7 @@ under review. Real git repositories under a temporary folder, a stand-in model, 
 from __future__ import annotations
 
 import subprocess
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -563,3 +564,18 @@ def test_a_read_that_lost_its_review_skips_the_skills_check_and_install_deletes_
     assert "up: a read at" in out and "vyd reads review up" in out and "generated and no source" not in out
     assert run_cli("install", "--project", "--in", str(down), "--no-git-hooks") == 1
     assert skill.is_file(), "the committed skill is left"
+
+
+def test_a_review_for_a_project_its_vyvid_toml_alone_declares_adds_an_entry_with_its_code_folder(tmp_path, monkeypatch, capsys):
+    from vyvid import cli
+
+    up, head = upstream(tmp_path)
+    down = downstream(tmp_path, head, read='skills = ["architecture"]\n')
+    configure(tmp_path, monkeypatch, f'[[projects]]\nname = "up"\ncode = "{up.as_posix()}"\n')
+    monkeypatch.setattr(cli, "_person", lambda: True)
+    assert run_cli("reads", "review", "up", "--in", str(down)) == 0
+    entry = next(p for p in tomllib.loads(configuration.own_config().read_text()).get("projects", []) if p["name"] == "down")
+    assert entry["reviewed_reads"] == {"up": head} and Path(entry["code"]).expanduser().resolve() == down.resolve()
+    assert set(entry) == {"name", "code", "reviewed_reads"}, "the file's keys, its visibility among them, are left to the file"
+    project = bind_in(load(), down)[1]
+    assert project.reads["up"].standing(project) == "reviewed" and project.file is not None

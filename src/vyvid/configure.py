@@ -734,14 +734,19 @@ def reads_pin(project: Scope, read: str, commit: str, dry_run: bool, person: Cal
         return _fail(refusal.problems)
 
 
-def reads_review(project: str, read: str, commit: str, dry_run: bool, person: Callable[[], bool]) -> int:
-    """Record, in the user's own configuration, that a person reviewed ``read`` at ``commit`` for ``project``."""
+def reads_review(project: str, read: str, commit: str, dry_run: bool, person: Callable[[], bool], code: Path | None = None) -> int:
+    """Record, in the user's own configuration, that a person reviewed ``read`` at ``commit`` for ``project``. A project its
+    ``vyvid.toml`` alone declares gets an entry holding its code folder and the review, which the file's keys join, as the
+    cloud script writes one."""
     try:
         tg = target(False)
 
         def edit(lines: list[str], data: dict):
             if project not in [p.get("name") for p in data.get("projects", [])]:
-                raise Refusal(f"project '{project}' is not in {tg.path}. A review is kept in your own configuration, so add the project there with vyd project add")
+                if code is None:
+                    raise Refusal(f"project '{project}' is not in {tg.path} and has no code folder, so the review has nowhere to be kept")
+                entry = {"name": project, "code": place(str(code)), "reviewed_reads": {read: commit}}
+                return _append(lines, _block("projects", entry)), lambda d: d.setdefault("projects", []).append(copy.deepcopy(entry))
             entry = _find(lines, data, "projects", project)
 
             def change(d: dict) -> None:

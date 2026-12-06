@@ -74,6 +74,9 @@ PROJECT_KEYS = {"name", "visibility", "docs", "contract", "skills", "facets", "r
                 "skill_values", "skill_additions", "skill_prefix", "skill_targets", "skip_skills", "hook_clients", "reads", "catalogue"}
 # What the user's own [[projects]] entry may hold: all a vyvid.toml may, and what only the user may.
 ENTRY_KEYS = PROJECT_KEYS | set(PROJECT_REFUSED) | {"docs_visibility"}
+# What the user's configuration holds outside an entry. A key elsewhere, such as a domain's key written above every table, did nothing.
+TOP_KEYS = {"framework", "general", "domains", "projects", "embedding"}
+FRAMEWORK_KEYS = {"kb", "store", "commit_trailers", "glue", "logs", "fetch_reads", "trusted_repositories", "doc_share", "guard", "table", "colour", "colours"}
 # What a manifest may not set, since only the user decides where a domain comes from and how it is kept.
 MANIFEST_REFUSED = ("git", "remote", "trust", "commit")
 # What a domain gives an agent: its rules, skills and recipes too (own, or reviewed at its commit), or knowledge alone.
@@ -1482,6 +1485,19 @@ def file_project(config: Config, path: Path, table: dict, code: Path, entry: dic
     return (None, [f"{path}: {p}" for p in problems]) if problems else (scope, [])
 
 
+def _stray(table: dict, known: set[str], where: str, holds: str) -> list[str]:
+    """A problem for each key of ``table`` that nothing reads, naming the entry that reads it where one does, since a key written
+    a line too high lands in the table above it and would otherwise do nothing."""
+    out = []
+    for key in sorted(set(table) - known):
+        owner = "domains" if key in DOMAIN_KEYS else "projects" if key in ENTRY_KEYS else None
+        near = difflib.get_close_matches(key, sorted(known), n=1, cutoff=0.6)
+        hint = (f", which only an entry of [[{owner}]] reads. Move it below the [[{owner}]] line of the entry it is for" if owner else
+                f", did you mean '{near[0]}'?" if near else f", which {holds} does not read. Remove it")
+        out.append(f"{where}: unknown key '{key}'{hint}")
+    return out
+
+
 def load(path: Path | None = None, text: str | None = None) -> Config:
     """The configuration at ``path``, or at ``config_path()``. A missing file is an empty
     configuration with only the general scope, so an unconfigured machine still answers. ``text`` is what the
@@ -1494,6 +1510,8 @@ def load(path: Path | None = None, text: str | None = None) -> Config:
     problems: list[str] = []
     framework = raw.get("framework", {})
     kb = Path(framework["kb"]).expanduser() if "kb" in framework else None
+    problems += _stray(raw, TOP_KEYS, "the top of the file, outside any table", "a table")
+    problems += _stray(framework if isinstance(framework, dict) else {}, FRAMEWORK_KEYS, "[framework]", "[framework]")
 
     g = raw.get("general", {})
     general = Scope(

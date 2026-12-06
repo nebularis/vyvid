@@ -309,7 +309,7 @@ def _reads_command(arguments) -> int:
         return 1
     for line in reads.review_text(config, project, name):
         print(line)
-    return configure.reads_review(project.name, name, project.reads[name].commit, arguments.dry_run, _person)
+    return configure.reads_review(project.name, name, project.reads[name].commit, arguments.dry_run, _person, project.code)
 
 
 def context(folder: Path, as_json: bool, pull: bool = True) -> int:

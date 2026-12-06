@@ -377,6 +377,9 @@ def gather(config: Config, project: Scope) -> tuple[list[Written], list[str], li
                 notes += said
                 offer(written, f"domain {name}", "")
                 continue
+            if beside := sum(1 for f in path.parent.rglob("*") if f.is_file() and f != path):
+                notes.append(f"skill {short} of domain {name} has {beside} file(s) beside its SKILL.md, which composing leaves out. Where someone "
+                             "else wrote the domain's skills to the Agent Skills specification, skill_form = \"verbatim\" in its entry copies them whole")
             installed = skill_name(domain, short, project)
             offer(compose(path.read_text(encoding="utf-8"), domain, project, addition(name, short), installed),
                   f"domain {name}", f"skill {installed} of domain {name} takes the place of one from a parent")

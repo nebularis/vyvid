@@ -345,3 +345,28 @@ def test_a_script_that_may_run_is_copied_so_it_may_run_and_check_sees_the_bit(tm
     assert skills.check(config, project, [], None) == 1 and "may not be run, as its source may" in capsys.readouterr().out
     skills.install_project(config, project, dry_run=False)
     assert copied.stat().st_mode & 0o111 and skills.check(config, project, [], None) == 0
+
+
+def test_a_composed_skill_with_files_beside_it_says_they_are_left_out_and_names_verbatim(tmp_path):
+    config, _ = world(tmp_path, git=False)
+    path = tmp_path / "config.toml"
+    path.write_text(path.read_text(encoding="utf-8").replace('skill_form = "verbatim"\n', ""), encoding="utf-8")
+    _, notes = skills.for_project(load(path), load(path).projects["proj"])
+    assert any("skill parse-dont-validate of domain fsharp has 2 file(s) beside its SKILL.md" in n and 'skill_form = "verbatim"' in n for n in notes)
+    assert not any("skill result-types" in n for n in notes) and not any("skill build of domain dotnet" in n for n in notes)
+
+
+@pytest.mark.parametrize("head, where", [("", "the top of the file, outside any table"), ('[framework]\nkb = "~/kb"\n', "[framework]")])
+def test_a_domain_key_written_outside_its_entry_is_a_problem_naming_where_it_belongs(tmp_path, head, where):
+    path = tmp_path / "config.toml"
+    path.write_text(f'{head}skill_form = "verbatim"\n\n[[domains]]\nname = "d"\npath = "{(tmp_path / "d").as_posix()}"\n', encoding="utf-8")
+    with pytest.raises(ConfigError) as error:
+        load(path)
+    assert error.value.problems == [f"{where}: unknown key 'skill_form', which only an entry of [[domains]] reads. "
+                                    "Move it below the [[domains]] line of the entry it is for"]
+
+
+def test_a_misspelt_framework_key_is_a_problem_with_the_nearest_key():
+    with pytest.raises(ConfigError) as error:
+        load(Path("config.toml"), '[framework]\nglu = "stop"\n')
+    assert error.value.problems == ["[framework]: unknown key 'glu', did you mean 'glue'?"]
